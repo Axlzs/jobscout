@@ -1,3 +1,5 @@
+-- jobscout database schema (PostgreSQL 13+)
+--
 -- Same tables and views as schema_sqlite.sql, so queries carry over. Postgres
 -- extras: real timestamps (timestamptz), arrays for tags/matched terms, jsonb
 -- for the raw board record, and a full-text index over every listing.

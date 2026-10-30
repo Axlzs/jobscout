@@ -1,0 +1,79 @@
+# ---------------------------------------------------------------- HTTP
+[http]
+user_agent = "jobscout/0.1 (personal job-search script)"
+min_delay = 1.5          # seconds between requests to the same site
+respect_robots = true
+
+# ------------------------------------------------------------ DATABASE
+# Leave unset to use the local jobs.sqlite file. For Postgres, prefer the
+# DATABASE_URL environment variable (keeps the password out of this file),
+# with the password in ~/.pgpass. Example:
+#   DATABASE_URL=postgresql://jobscout@localhost:5432/jobscout
+[database]
+# url = "postgresql://jobscout@localhost:5432/jobscout"
+
+# ------------------------------------------------------------- SOURCES
+# Each [[sources]] block is one board. `type` picks the scraper class.
+
+[[sources]]
+type = "cvlv"
+# One API search per keyword; results are merged and de-duplicated.
+# cv.lv's search is fuzzy (e.g. "devops" also returns IS analyst ads),
+# which is fine - the filter below cleans that up.
+keywords = ["devops", "python", "javascript", "typescript", "programmētājs",
+            "developer", "ci/cd", "postgres", "junior", "jaunākais"]
+page_size = 50
+max_pages = 10
+
+# Template for a board without a JSON API - fill in the selectors and enable.
+[[sources]]
+enabled = false
+type = "html"
+name = "example-board"
+list_url = "https://example.lv/vakances?q={query}&page={page}"
+queries = ["devops", "programmētājs"]
+max_pages = 3
+item = "article.vacancy"
+title = "h2 a"
+link = "h2 a"
+company = ".employer"
+location = ".location"
+snippet = ".excerpt"
+fetch_details = false
+detail_body = ".vacancy-description"
+
+# -------------------------------------------------------------- FILTER
+[filter]
+min_score = 4            # tune after a couple of runs
+title_multiplier = 3     # a term in the title counts 3x
+# Drop immediately if the TITLE contains any of these
+exclude_in_title = ["support", "atbalsta", "helpdesk", "content", "satura",
+                    "sales", "pārdošanas", "analītiķis", "analyst", "recruiter",
+                    "tehniķis", "technician", "senior", "vecākais"]
+
+[filter.terms]           # term = weight (case-insensitive, word boundaries)
+devops = 4
+terraform = 4
+kubernetes = 4
+k8s = 4
+"ci/cd" = 3
+"github actions" = 3
+"infrastructure as code" = 3
+iac = 2
+docker = 2
+helm = 2
+ansible = 2
+aws = 2
+azure = 2
+gcp = 2
+cloudflare = 2
+supabase = 2
+sre = 3
+"platform engineer" = 3
+python = 1
+bash = 1
+linux = 1
+"programmētājs" = 2     # non-ASCII keys must be quoted in TOML
+"izstrādātājs" = 2
+developer = 2
+engineer = 1

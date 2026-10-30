@@ -1,0 +1,155 @@
+"""PostgreSQL store, a drop-in for storage.Store.  pip install "psycopg[binary]"
+
+run.py uses this when a database URL is configured (--db-url, the DATABASE_URL
+environment variable, or [database] url in config.toml); otherwise SQLite.
+Schema lives in schema_pg.sql and is applied on every start (it's idempotent).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from .models import Job
+from .storage import _content_hash, fingerprint
+
+SCHEMA = (Path(__file__).parent / "schema_pg.sql").read_text(encoding="utf-8")
+
+# One atomic statement: insert, or refresh the existing row. The CTE reads the
+# row as it was *before* this statement, so we can tell whether the text changed.
+UPSERT_JOB = """
+WITH old AS (
+    SELECT content_hash FROM jobs WHERE source = %(source)s AND source_id = %(source_id)s
+)
+INSERT INTO jobs (source, source_id, url, title, company, location, remote_type,
+                  salary_from, salary_to, published_at, expires_at, description,
+                  tags, raw, content_hash, fingerprint, first_run_id, last_run_id)
+VALUES (%(source)s, %(source_id)s, %(url)s, %(title)s, %(company)s, %(location)s,
+        %(remote_type)s, %(salary_from)s, %(salary_to)s, %(published_at)s,
+        %(expires_at)s, %(description)s, %(tags)s, %(raw)s, %(content_hash)s,
+        %(fingerprint)s, %(run_id)s, %(run_id)s)
+ON CONFLICT (source, source_id) DO UPDATE SET
+    url = EXCLUDED.url, title = EXCLUDED.title, company = EXCLUDED.company,
+    location = EXCLUDED.location, remote_type = EXCLUDED.remote_type,
+    salary_from = EXCLUDED.salary_from, salary_to = EXCLUDED.salary_to,
+    published_at = EXCLUDED.published_at, expires_at = EXCLUDED.expires_at,
+    description = EXCLUDED.description, tags = EXCLUDED.tags, raw = EXCLUDED.raw,
+    fingerprint = EXCLUDED.fingerprint,
+    last_seen_at = now(),
+    last_run_id = EXCLUDED.last_run_id,
+    last_changed_at = CASE WHEN jobs.content_hash = EXCLUDED.content_hash
+                           THEN jobs.last_changed_at ELSE now() END,
+    content_hash = EXCLUDED.content_hash
+RETURNING id,
+          (xmax = 0) AS inserted,                        -- xmax = 0 means a fresh row
+          (SELECT content_hash FROM old) IS DISTINCT FROM content_hash AS changed
+"""
+
+UPSERT_SCORE = """
+INSERT INTO job_scores (job_id, score, matched, is_relevant, filter_hash, scored_at)
+VALUES (%(job_id)s, %(score)s, %(matched)s, %(relevant)s, %(filter_hash)s, now())
+ON CONFLICT (job_id) DO UPDATE SET
+    score = EXCLUDED.score, matched = EXCLUDED.matched,
+    is_relevant = EXCLUDED.is_relevant, filter_hash = EXCLUDED.filter_hash,
+    scored_at = now()
+"""
+
+SET_STATUS = """
+INSERT INTO job_tracking (job_id, status, cv_file, applied_at, notes, updated_at)
+VALUES (%(job_id)s, %(status)s, %(cv_file)s,
+        CASE WHEN %(status)s = 'applied' THEN now() END, %(notes)s, now())
+ON CONFLICT (job_id) DO UPDATE SET
+    status     = EXCLUDED.status,
+    cv_file    = COALESCE(EXCLUDED.cv_file, job_tracking.cv_file),
+    applied_at = COALESCE(job_tracking.applied_at, EXCLUDED.applied_at),
+    notes      = COALESCE(EXCLUDED.notes, job_tracking.notes),
+    updated_at = now()
+"""
+
+
+class PgStore:
+    def __init__(self, dsn: str):
+        # .db mirrors the SQLite store, so ad-hoc store.db.execute(...) works on both
+        self.db = psycopg.connect(dsn, row_factory=dict_row)
+        self.db.execute(SCHEMA)
+        self.db.commit()
+
+    # ---------------------------------------------------------- runs
+    def start_run(self, source: str) -> int:
+        run_id = self.db.execute(
+            "INSERT INTO scrape_runs (source) VALUES (%(source)s) RETURNING id",
+            {"source": source}).fetchone()["id"]
+        self.db.commit()          # visible as 'running' even if the scrape crashes
+        return run_id
+
+    def finish_run(self, run_id: int, fetched: int, new: int, error: str | None = None):
+        self.db.execute(
+            "UPDATE scrape_runs SET finished_at = now(), status = %(status)s, "
+            "fetched = %(fetched)s, new = %(new)s, error = %(error)s WHERE id = %(id)s",
+            {"status": "failed" if error else "ok", "fetched": fetched, "new": new,
+             "error": error, "id": run_id})
+        self.db.commit()
+
+    # ---------------------------------------------------------- jobs
+    def upsert(self, job: Job, run_id: int) -> tuple[int, bool]:
+        """Insert or refresh a listing. Returns (job_id, is_new)."""
+        row = self.db.execute(UPSERT_JOB, {
+            "source": job.source, "source_id": job.source_id, "url": job.url,
+            "title": job.title, "company": job.company or None,
+            "location": job.location or None, "remote_type": job.remote or None,
+            "salary_from": job.salary_from, "salary_to": job.salary_to,
+            "published_at": job.published, "expires_at": job.expires,
+            "description": job.description or None, "tags": list(job.tags),
+            "raw": Jsonb(job.raw) if job.raw is not None else None,
+            "content_hash": _content_hash(job),
+            "fingerprint": fingerprint(job.company, job.title),
+            "run_id": run_id,
+        }).fetchone()
+        if row["changed"] and not row["inserted"]:   # text changed -> force a re-score
+            self.db.execute("DELETE FROM job_scores WHERE job_id = %(id)s",
+                            {"id": row["id"]})
+        return row["id"], bool(row["inserted"])
+
+    # ---------------------------------------------------------- scores
+    def save_score(self, job_id: int, job: Job, relevant: bool, filter_hash: str):
+        self.db.execute(UPSERT_SCORE, {
+            "job_id": job_id, "score": job.score, "matched": list(job.matched),
+            "relevant": relevant, "filter_hash": filter_hash})
+
+    def unscored(self, filter_hash: str):
+        """Jobs never scored, or scored with an older version of the filter."""
+        rows = self.db.execute(
+            "SELECT j.* FROM jobs j LEFT JOIN job_scores s ON s.job_id = j.id "
+            "WHERE s.job_id IS NULL OR s.filter_hash <> %(fh)s",
+            {"fh": filter_hash}).fetchall()
+        for r in rows:
+            yield r["id"], Job(source=r["source"], source_id=r["source_id"],
+                               title=r["title"], url=r["url"], company=r["company"] or "",
+                               description=r["description"] or "",
+                               tags=list(r["tags"] or []))
+
+    # ---------------------------------------------------------- reading
+    def inbox(self, only_new_since: str | None = None,
+              run_ids: list[int] | None = None) -> list[dict]:
+        """Relevant open jobs. Narrow to first seen after a time, or in given runs."""
+        sql, args = "SELECT * FROM v_inbox WHERE true", {}
+        if only_new_since:
+            sql += " AND first_seen_at >= %(since)s::timestamptz"
+            args["since"] = only_new_since
+        if run_ids is not None:
+            if not run_ids:
+                return []
+            sql += " AND id IN (SELECT id FROM jobs WHERE first_run_id = ANY(%(runs)s))"
+            args["runs"] = list(run_ids)
+        return self.db.execute(sql + " ORDER BY score DESC", args).fetchall()
+
+    def set_status(self, job_id: int, status: str, cv_file: str | None = None,
+                   notes: str | None = None):
+        self.db.execute(SET_STATUS, {"job_id": job_id, "status": status,
+                                     "cv_file": cv_file, "notes": notes})
+        self.db.commit()
+
+    def commit(self):
+        self.db.commit()
