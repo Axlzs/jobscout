@@ -21,7 +21,7 @@ type = "cvlv"
 # cv.lv's search is fuzzy (e.g. "devops" also returns IS analyst ads),
 # which is fine - the filter below cleans that up.
 keywords = ["devops", "python", "javascript", "typescript", "programmētājs",
-            "developer", "ci/cd", "postgres", "junior", "jaunākais"]
+            "ci/cd", "postgres", "junior", "jaunākais"]
 page_size = 50
 max_pages = 10
 
@@ -49,7 +49,7 @@ title_multiplier = 3     # a term in the title counts 3x
 # Drop immediately if the TITLE contains any of these
 exclude_in_title = ["support", "atbalsta", "helpdesk", "content", "satura",
                     "sales", "pārdošanas", "analītiķis", "analyst", "recruiter",
-                    "tehniķis", "technician", "senior", "vecākais"]
+                    "tehniķis", "technician", "senior", "vecākais", "business", "biznesa"]
 
 [filter.terms]           # term = weight (case-insensitive, word boundaries)
 devops = 4
