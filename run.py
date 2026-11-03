@@ -40,6 +40,8 @@ def load_config(path: str) -> dict:
 
 
 def open_store(args, cfg: dict):
+    """Supports both slqlite3 and postgreSQL. Defaults to sqlite3"""
+
     url = args.db_url or os.environ.get("DATABASE_URL") or cfg.get("database", {}).get("url")
     if url:
         from jobscout.storage_pg import PgStore   # only needs psycopg if you use it
@@ -76,11 +78,16 @@ def fetch(store: Store, cfg: dict) -> list[int]:
     session = PoliteSession(user_agent=http.get("user_agent", "jobscout/0.1"),
                             min_delay=http.get("min_delay", 1.5),
                             respect_robots=http.get("respect_robots", True))
+    # Loads [[sources]] from config
     for src_cfg in cfg.get("sources", []):
-        src_cfg = dict(src_cfg)
+        """
+        Breaks reference to cfg, because dict() builds a brand new dict obj. 
+        This way the cfg is not changed
+        """
+        src_cfg = dict(src_cfg) 
         if not src_cfg.pop("enabled", True):
             continue
-        source = REGISTRY[src_cfg.pop("type")](session, **src_cfg)
+        source = REGISTRY[src_cfg.pop("type")](session, **src_cfg) # Obtain the correct class from ../sources
         run_id = store.start_run(source.name)
         run_ids.append(run_id)
         fetched = new = 0

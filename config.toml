@@ -13,7 +13,7 @@ respect_robots = true
 # url = "postgresql://jobscout@localhost:5432/jobscout"
 
 # ------------------------------------------------------------- SOURCES
-# Each [[sources]] block is one board. `type` picks the scraper class.
+# Each [[sources]] block is one board aka listing site. `type` picks the scraper class.
 
 [[sources]]
 type = "cvlv"
@@ -27,8 +27,8 @@ max_pages = 10
 
 # Template for a board without a JSON API - fill in the selectors and enable.
 [[sources]]
-enabled = false
-type = "html"
+enabled = false # True by default
+type = "html"   # reference to a file in ../sources. References are defined in sources/__init__.py REGISTRY
 name = "example-board"
 list_url = "https://example.lv/vakances?q={query}&page={page}"
 queries = ["devops", "programmētājs"]
