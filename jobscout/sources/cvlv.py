@@ -101,4 +101,5 @@ class CvLv(Source):
             published=_dt(v.get("publishDate")),
             expires=_dt(v.get("expirationDate")),
             tags=v.get("keywords") or [],
+            raw=v,
         )

@@ -1,0 +1,33 @@
+name: Daily fetch
+
+on:
+  schedule:
+    - cron: "31 5 * * *"   # 05:31 UTC = 07:31 in Riga (08:31 in summer)
+  workflow_dispatch:
+
+permissions:
+  contents: read            # the job only needs to read the repo
+
+concurrency:
+  group: daily-fetch        # a manual run can't overlap the scheduled one
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15     # default is 6 hours if something hangs
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip         # reuses downloaded packages between runs
+
+      - run: pip install -r requirements.txt
+
+      - name: Check the database secret is set
+        run: test -n "$DATABASE_URL" || { echo "DATABASE_URL secret missing"; exit 1; }
+
+      - run: python run.py fetch
