@@ -14,10 +14,12 @@ def send_job(r):
     buttons = [[{"text": "⭐ Save",    "callback_data": f"m:{r['id']}:saved"},
                 {"text": "✅ Applied", "callback_data": f"m:{r['id']}:applied"},
                 {"text": "🙈 Hide",    "callback_data": f"m:{r['id']}:hidden"}]]
-    requests.post(f"{API}/sendMessage", timeout=20, json={
+    resp = requests.post(f"{API}/sendMessage", timeout=20, json={
         "chat_id": CHAT_ID, "text": text, "parse_mode": "HTML",
         "reply_markup": {"inline_keyboard": buttons},
         "disable_web_page_preview": True}).raise_for_status()
+    if not resp.ok:
+        raise RuntimeError(f"Telegram {resp.status_code}: {resp.json().get('description')}")
     time.sleep(1.1)        # Telegram asks for at most ~1 message/second per chat
 
 def process_buttons(store):
@@ -33,8 +35,10 @@ def process_buttons(store):
     """
     resp = requests.get(f"{API}/getUpdates", timeout=20, params={
         "allowed_updates": json.dumps(["callback_query"])})
-    resp.raise_for_status()
-    updates = resp.json()["result"]
+    data = resp.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"Telegram error {resp.status_code}: {data.get('description')}")
+    updates = data["result"]
 
     for u in updates:
         q = u.get("callback_query")

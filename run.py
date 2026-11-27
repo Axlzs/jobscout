@@ -1,12 +1,17 @@
 """jobscout: gather listings from several boards into SQLite, keep the relevant ones.
 
-    python run.py fetch               # scrape all sources (this is what cron runs)
-    python run.py list                # relevant open jobs, from the DB, no network
-    python run.py list --new 1        # ...only those first seen in the last 1 day
+    python run.py fetch                 # scrape all sources (this is what cron runs) and sends a telegram notification
+    python run.py list                  # relevant open jobs, from the DB, no network
+    python run.py list --new 1          # ...only those first seen in the last 1 day
     python run.py list --csv out.csv
     python run.py mark 42 applied --cv my_CV_Indra.tex
-    python run.py mark 17 hidden      # never show again
-    python run.py rescore             # re-apply the filter after editing config.toml
+    python run.py mark 17 hidden        # never show again
+    python run.py rescore               # re-apply the filter after editing config.toml
+    python run.py buttons               # process Telegram buttons
+    python run.py resend                # top 3 relevant jobs
+    python run.py resend --limit 1      # just one
+    python run.py resend 812 845        # these two jobs
+    python run.py resend --new 1 --limit 10
 
 Running with no command does `fetch` and then lists what's new from that run.
 
@@ -24,6 +29,8 @@ import os
 import sys
 import tomllib
 from datetime import datetime, timedelta, timezone
+from dotenv import load_dotenv
+load_dotenv()
 
 from jobscout.filtering import KeywordFilter
 from jobscout.net import PoliteSession
@@ -38,6 +45,8 @@ def load_config(path: str) -> dict:
     with open(path, "rb") as f:
         return tomllib.load(f)
 
+def _since(days):
+    return ts(datetime.now(timezone.utc) - timedelta(days=days)) if days else None
 
 def open_store(args, cfg: dict):
     """Supports both slqlite3 and postgreSQL. Defaults to sqlite3"""
@@ -69,6 +78,10 @@ def rescore(store: Store, cfg: dict) -> int:
         n += 1
     store.commit()
     return n
+
+def buttons(store: Store):
+    from jobscout.telegram_bot import process_buttons
+    process_buttons(store)
 
 
 def fetch(store: Store, cfg: dict) -> list[int]:
@@ -110,6 +123,15 @@ def fetch(store: Store, cfg: dict) -> list[int]:
     log.info("scored %d listings", scored)
     return run_ids
 
+def notify(store, run_ids):
+    """Send a Telegram card for each new relevant job from these runs."""
+    log.info(f"notifying there are {len(run_ids)} new openings")
+    if not os.environ.get("TELEGRAM_TOKEN"):
+        log.info("TELEGRAM_TOKEN not set, skipping Telegram notifications")
+        return
+    from jobscout.telegram_bot import send_job
+    for r in store.inbox(run_ids=run_ids):
+        send_job(r)
 
 def format_pay(lo, hi) -> str:
     """3000-4500 / from 3000 / up to 4500 / "" (no salary given)."""
@@ -143,6 +165,19 @@ def show(rows, csv_path: str | None = None) -> None:
                             for k in keys])
         print(f"\nwrote {csv_path}")
 
+def resend(store, cfg, ids, limit, days) -> int:
+    """Send inbox jobs to Telegram again, e.g. to test the buttons."""
+    from jobscout.telegram_bot import send_job      # needs the TELEGRAM_* variables
+    rescore(store, cfg)
+    rows = store.inbox(_since(days))
+    if ids:
+        wanted = set(ids)
+        rows = [r for r in rows if r["id"] in wanted]   # explicit ids: no limit
+    else:
+        rows = rows[:limit]                             # top-scored first
+    for r in rows:
+        send_job(r)
+    return len(rows)
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
@@ -163,6 +198,11 @@ def main(argv=None) -> int:
     p.add_argument("--cv", help="which CV file you sent")
     p.add_argument("--notes")
     sub.add_parser("rescore", help="re-apply the filter after editing config.toml")
+    sub.add_parser("buttons", help="for telegram bot: process Telegram buttons")
+    p = sub.add_parser("resend", help="send relevant jobs to Telegram again (for testing)")
+    p.add_argument("ids", nargs="*", type=int, help="specific job ids (default: top jobs)")
+    p.add_argument("--limit", type=int, default=3, help="max cards when no ids are given")
+    p.add_argument("--new", type=float, metavar="DAYS", help="only first seen in last DAYS")
     args = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -171,16 +211,21 @@ def main(argv=None) -> int:
     store = open_store(args, cfg)
 
     if args.cmd == "fetch":
-        fetch(store, cfg)
+        run_ids = fetch(store, cfg)
+        notify(store, run_ids)
     elif args.cmd == "list":
         rescore(store, cfg)       # cheap; picks up config edits automatically
-        since = ts(datetime.now(timezone.utc) - timedelta(days=args.new)) if args.new else None
+        since = _since(days)
         show(store.inbox(since), args.csv)
     elif args.cmd == "mark":
         store.set_status(args.job_id, args.status, args.cv, args.notes)
         print(f"job #{args.job_id} -> {args.status}")
     elif args.cmd == "rescore":
         print(f"re-scored {rescore(store, cfg)} listings")
+    elif args.cmd == "buttons":
+        buttons(store)
+    elif args.cmd == "resend":
+        print(f"sent {resend(store, cfg, args.ids, args.limit, args.new)} cards")
     else:                          # no command: fetch, then show what's new
         show(store.inbox(run_ids=fetch(store, cfg)))
     return 0
