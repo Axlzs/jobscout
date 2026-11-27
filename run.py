@@ -175,9 +175,17 @@ def resend(store, cfg, ids, limit, days) -> int:
         rows = [r for r in rows if r["id"] in wanted]   # explicit ids: no limit
     else:
         rows = rows[:limit]                             # top-scored first
+    sent, failed = 0, []
     for r in rows:
-        send_job(r)
-    return len(rows)
+        try:
+            send_job(r)
+            sent += 1
+        except Exception as e:
+            log.warning("job %s not sent: %s", r["id"], e)
+            failed.append(r["id"])
+    if failed:
+        print("not sent:", " ".join(map(str, failed)))   # paste into: run.py resend <ids>
+    return sent
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
@@ -215,7 +223,7 @@ def main(argv=None) -> int:
         notify(store, run_ids)
     elif args.cmd == "list":
         rescore(store, cfg)       # cheap; picks up config edits automatically
-        since = _since(days)
+        since = _since(args.new)
         show(store.inbox(since), args.csv)
     elif args.cmd == "mark":
         store.set_status(args.job_id, args.status, args.cv, args.notes)
