@@ -10,6 +10,7 @@ def send_job(r):
     text = (f"<b>{html.escape(r['title'])}</b>\n"
             f"{html.escape(r['company'] or '')} · {r['remote_type'] or ''}\n"
             f"matched: {', '.join(r['matched'])}\n"
+            f"salary: € {r['salary_from'] or ''} - {r['salary_to'] or ''}\n"
             f"<a href=\"{r['url']}\">Open listing</a>")
     buttons = [[{"text": "⭐ Save",    "callback_data": f"m:{r['id']}:saved"},
                 {"text": "✅ Applied", "callback_data": f"m:{r['id']}:applied"},
@@ -17,7 +18,7 @@ def send_job(r):
     resp = requests.post(f"{API}/sendMessage", timeout=20, json={
         "chat_id": CHAT_ID, "text": text, "parse_mode": "HTML",
         "reply_markup": {"inline_keyboard": buttons},
-        "disable_web_page_preview": True}).raise_for_status()
+        "disable_web_page_preview": True})
     if not resp.ok:
         raise RuntimeError(f"Telegram {resp.status_code}: {resp.json().get('description')}")
     time.sleep(1.1)        # Telegram asks for at most ~1 message/second per chat
