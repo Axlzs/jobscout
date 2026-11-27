@@ -223,7 +223,7 @@ def main(argv=None) -> int:
         notify(store, run_ids)
     elif args.cmd == "list":
         rescore(store, cfg)       # cheap; picks up config edits automatically
-        since = _since(days)
+        since = _since(args.new)
         show(store.inbox(since), args.csv)
     elif args.cmd == "mark":
         store.set_status(args.job_id, args.status, args.cv, args.notes)

@@ -31,20 +31,21 @@ def _call(method: str, payload: dict):
 
 
 def send_job(r):
+    matched = r["matched"]
+    if isinstance(matched, str):       # SQLite stores it as JSON text, Postgres as an array
+        matched = json.loads(matched)
     text = (f"<b>{html.escape(r['title'])}</b>\n"
             f"{html.escape(r['company'] or '')} · {r['remote_type'] or ''}\n"
-            f"matched: {', '.join(r['matched'])}\n"
+            f"matched: {', '.join(matched)}\n"
             f"salary: € {r['salary_from'] or ''} - {r['salary_to'] or ''}\n"
             f"<a href=\"{r['url']}\">Open listing</a>")
     buttons = [[{"text": "⭐ Save",    "callback_data": f"m:{r['id']}:saved"},
                 {"text": "✅ Applied", "callback_data": f"m:{r['id']}:applied"},
                 {"text": "🙈 Hide",    "callback_data": f"m:{r['id']}:hidden"}]]
-    resp = _call("sendMessage", {
+    _call("sendMessage", {             # raises on any Telegram error
         "chat_id": CHAT_ID, "text": text, "parse_mode": "HTML",
         "reply_markup": {"inline_keyboard": buttons},
         "disable_web_page_preview": True})
-    if not resp.ok:
-        raise RuntimeError(f"Telegram {resp.status_code}: {resp.json().get('description')}")
     time.sleep(1.1)        # Telegram asks for at most ~1 message/second per chat
 
 

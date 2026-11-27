@@ -12,7 +12,6 @@ python run.py list --new 1    # ...only ones first seen in the last day
 python run.py mark 42 applied --cv my_CV_Indra.tex
 python run.py mark 17 hidden  # never show this one again
 python run.py rescore         # after editing the filter in config.toml
-python tests/test_pipeline.py # offline tests, no network needed
 ```
 
 Requires Python 3.11+ (uses the built-in `tomllib`).
@@ -91,8 +90,28 @@ SELECT tag, count(*) FROM jobs j JOIN job_scores s ON s.job_id = j.id,
 WHERE s.is_relevant GROUP BY tag ORDER BY 2 DESC LIMIT 15;
 ```
 
-Postgres tests (need a throwaway database, they drop the tables):
-`JOBSCOUT_TEST_DSN=postgresql://localhost/jobscout_test python tests/test_pg.py`
+
+## Tests
+
+```
+pip install -r requirements-dev.txt
+python -m pytest                                  # offline, SQLite only
+```
+
+The tests never touch the network, Supabase or Telegram: `tests/conftest.py`
+blanks `DATABASE_URL` and the bot token before `.env` is loaded, and fails any
+test that tries to open an outside connection.
+
+Storage tests run against both SQLite and Postgres. The Postgres half is skipped
+unless you point it at a **throwaway** database (it drops the tables):
+
+```
+createdb jobscout_test
+JOBSCOUT_TEST_DSN=postgresql://localhost/jobscout_test python -m pytest
+```
+
+On GitHub, `.github/workflows/tests.yml` runs the whole suite, including
+Postgres in a service container, on every pull request to `main`.
 
 ## Running it daily
 
