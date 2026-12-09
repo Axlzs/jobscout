@@ -99,6 +99,7 @@ def test_hidden_and_applied_leave_inbox(store):
     assert [r["status"] for r in store.inbox()] == ["saved"]
     store.set_status(ids[0], "interview", notes="call on Friday")   # cv_file kept
     app = store.db.execute("SELECT * FROM v_applications").fetchone()
+    assert app["id"] == ids[0]                                        # app.py needs it
     assert app["status"] == "interview" and app["cv_file"] == "my_CV_Indra.tex"
     assert app["applied_at"] is not None and app["notes"] == "call on Friday"
     store.set_status(ids[1], "hidden")
@@ -157,6 +158,16 @@ def test_sqlite_reopen_keeps_data(tmp_path):
     again = Store(path)                                      # schema re-applied, no error
     assert again.db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 4
     assert again.db.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+def test_sqlite_rebuilds_outdated_views(tmp_path):
+    path = str(tmp_path / "j.sqlite")
+    store = Store(path)
+    store.db.executescript("DROP VIEW v_applications; "
+                           "CREATE VIEW v_applications AS SELECT title FROM jobs;")
+    again = Store(path)
+    cols = [c[0] for c in again.db.execute("SELECT * FROM v_applications").description]
+    assert cols[0] == "id"
 
 
 def test_sqlite_moves_first_draft_table_aside(tmp_path):

@@ -90,9 +90,13 @@ CREATE TABLE IF NOT EXISTS job_tracking (
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
+-- Views hold no data, so they're rebuilt on every start: CREATE OR REPLACE
+-- can only append columns, not insert or rename them.
+DROP VIEW IF EXISTS v_inbox, v_applications;
+
 -- Your daily list: relevant, still open, not hidden or already handled,
 -- and the same ad posted on two boards shown once.
-CREATE OR REPLACE VIEW v_inbox AS
+CREATE VIEW v_inbox AS
 WITH ranked AS (
     SELECT j.id, j.title, j.company, j.location, j.remote_type,
            j.salary_from, j.salary_to, j.published_at, j.expires_at,
@@ -112,7 +116,7 @@ WHERE dup_rank = 1 AND status IN ('new', 'saved')
 ORDER BY score DESC;
 
 -- What you've applied to and where it stands.
-CREATE OR REPLACE VIEW v_applications AS
+CREATE VIEW v_applications AS
 SELECT j.id, j.title, j.company, t.status, t.applied_at, t.cv_file, t.notes, j.url
 FROM job_tracking t JOIN jobs j ON j.id = t.job_id
 WHERE t.status IN ('applied', 'interview', 'offer', 'rejected')
