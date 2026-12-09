@@ -166,7 +166,7 @@ def show(rows, csv_path: str | None = None) -> None:
         print(f"\nwrote {csv_path}")
 
 def resend(store, cfg, ids, limit, days) -> int:
-    """Send inbox jobs to Telegram again, e.g. to test the buttons."""
+    """Send inbox jobs to Telegram again, e.g."""
     from jobscout.telegram_bot import send_job      # needs the TELEGRAM_* variables
     rescore(store, cfg)
     rows = store.inbox(_since(days))
@@ -186,6 +186,7 @@ def resend(store, cfg, ids, limit, days) -> int:
     if failed:
         print("not sent:", " ".join(map(str, failed)))   # paste into: run.py resend <ids>
     return sent
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
@@ -216,7 +217,7 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = load_config(args.config)
-    store = open_store(args, cfg)
+    store = open_store(args, cfg) # Determine database solution - left over from when it was running locally
 
     if args.cmd == "fetch":
         run_ids = fetch(store, cfg)
