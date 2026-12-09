@@ -113,7 +113,7 @@ ORDER BY score DESC;
 
 -- What you've applied to and where it stands.
 CREATE OR REPLACE VIEW v_applications AS
-SELECT j.title, j.company, t.status, t.applied_at, t.cv_file, t.notes, j.url
+SELECT j.id, j.title, j.company, t.status, t.applied_at, t.cv_file, t.notes, j.url
 FROM job_tracking t JOIN jobs j ON j.id = t.job_id
 WHERE t.status IN ('applied', 'interview', 'offer', 'rejected')
 ORDER BY t.applied_at DESC;

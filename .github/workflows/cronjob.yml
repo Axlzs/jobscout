@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 15     # default is 6 hours if something hangs
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
     steps:
       - uses: actions/checkout@v4
 
