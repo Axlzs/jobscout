@@ -78,9 +78,14 @@ CREATE TABLE IF NOT EXISTS job_tracking (
     updated_at  TEXT NOT NULL
 );
 
+-- Views hold no data, so they're rebuilt on every start: CREATE VIEW IF NOT
+-- EXISTS would keep an outdated definition forever.
+DROP VIEW IF EXISTS v_inbox;
+DROP VIEW IF EXISTS v_applications;
+
 -- Your daily list: relevant, still open, not hidden or already handled,
 -- and the same ad posted on two boards shown once.
-CREATE VIEW IF NOT EXISTS v_inbox AS
+CREATE VIEW v_inbox AS
 WITH ranked AS (
     SELECT j.id, j.title, j.company, j.location, j.remote_type,
            j.salary_from, j.salary_to, j.published_at, j.expires_at,
@@ -101,8 +106,8 @@ WHERE dup_rank = 1 AND status IN ('new', 'saved')
 ORDER BY score DESC;
 
 -- What you've applied to and where it stands.
-CREATE VIEW IF NOT EXISTS v_applications AS
-SELECT j.title, j.company, t.status, t.applied_at, t.cv_file, t.notes, j.url
+CREATE VIEW v_applications AS
+SELECT j.id, j.title, j.company, t.status, t.applied_at, t.cv_file, t.notes, j.url
 FROM job_tracking t JOIN jobs j ON j.id = t.job_id
 WHERE t.status IN ('applied', 'interview', 'offer', 'rejected')
 ORDER BY t.applied_at DESC;
