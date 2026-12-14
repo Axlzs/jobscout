@@ -145,6 +145,21 @@ class PgStore:
             args["runs"] = list(run_ids)
         return self.db.execute(sql + " ORDER BY score DESC", args).fetchall()
 
+    def all_unexpired(self) -> list[dict]:
+        """Open jobs you haven't marked yet, relevant or not, with the filter's verdict."""
+        return self.db.execute("""
+            SELECT j.id, j.title, j.company, j.remote_type, j.salary_from, j.salary_to,
+                j.url, j.expires_at, s.score, s.is_relevant, s.matched
+            FROM jobs j
+            LEFT JOIN job_tracking t ON t.job_id = j.id
+            LEFT JOIN job_scores   s ON s.job_id = j.id
+            WHERE t.job_id IS NULL                                  -- never marked = "new"
+            AND (j.expires_at IS NULL OR j.expires_at >= now())   -- open, or no expiry date
+            AND j.last_seen_at >= now() - interval '7 days'       -- still listed on the board
+            ORDER BY j.salary_from DESC NULLS LAST
+        """).fetchall()
+
+
     def set_status(self, job_id: int, status: str, cv_file: str | None = None,
                    notes: str | None = None):
         self.db.execute(SET_STATUS, {"job_id": job_id, "status": status,

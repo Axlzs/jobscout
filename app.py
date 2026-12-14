@@ -30,7 +30,7 @@ def status_form(key: str, id_label: str, statuses: list[str]):
         st.rerun()
 
 
-inbox_tab, apps_tab = st.tabs(["Open positions", "Applications"])
+inbox_tab, apps_tab, all_open = st.tabs(["Open positions", "Applications", "Semi-relevant open"])
 
 with inbox_tab:
     df = pd.DataFrame(store().inbox())
@@ -42,5 +42,14 @@ with inbox_tab:
 
 with apps_tab:
     rows = store().db.execute("SELECT id, title, company, status, applied_at, url FROM v_applications").fetchall()
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch', height='content')
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch', height='content', column_config={"url": st.column_config.LinkColumn("Listing", display_text="open")})
     status_form("apps", "Job id", ["interview", "rejected", "hidden"])
+
+with all_open:
+    df = pd.DataFrame(store().all_unexpired())
+    st.dataframe(
+        df[["id", "title", "company", "remote_type", "salary_from", "url"]],
+        column_config={"url": st.column_config.LinkColumn("Listing", display_text="open")},
+        hide_index=True, width='stretch', height='content')
+    status_form("all", "Job id", ["applied", "saved", "interview", "rejected", "hidden"])
+
