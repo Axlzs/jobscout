@@ -51,6 +51,22 @@ def test_pg_schema_can_be_applied_again(pg):
         again.db.close()
 
 
+def test_pg_schema_upgrades_outdated_views(pg):
+    """A database created before v_applications gained its id column
+    (CREATE OR REPLACE VIEW can't add a column in front)."""
+    from jobscout.storage_pg import PgStore
+    pg.db.execute("DROP VIEW v_applications")
+    pg.db.execute("CREATE VIEW v_applications AS "
+                  "SELECT j.title, j.company, j.url FROM jobs j")
+    pg.commit()
+    again = PgStore(PG_DSN)
+    try:
+        cols = [c.name for c in again.db.execute("SELECT * FROM v_applications").description]
+        assert cols[0] == "id"
+    finally:
+        again.db.close()
+
+
 def test_pg_cli_end_to_end(pg, capsys):
     load_all(pg)
     config = str(ROOT / "config.toml")

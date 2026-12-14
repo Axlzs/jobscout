@@ -73,7 +73,7 @@ class PgStore:
     def __init__(self, dsn: str):
         # .db mirrors the SQLite store, so ad-hoc store.db.execute(...) works on both
         self.db = psycopg.connect(dsn, row_factory=dict_row)
-        self.db.execute(SCHEMA)
+        self.db.execute(SCHEMA)       # idempotent; also creates tables on a fresh database
         self.db.commit()
 
     # ---------------------------------------------------------- runs
