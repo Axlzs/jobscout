@@ -2,6 +2,7 @@ import html, json, os, time, requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from dotenv import load_dotenv
+from .storage_pg import OWNER_ID
 load_dotenv()
 
 API = f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}"
@@ -31,12 +32,9 @@ def _call(method: str, payload: dict):
 
 
 def send_job(r):
-    matched = r["matched"]
-    if isinstance(matched, str):       # SQLite stores it as JSON text, Postgres as an array
-        matched = json.loads(matched)
     text = (f"<b>{html.escape(r['title'])}</b>\n"
             f"{html.escape(r['company'] or '')} · {r['remote_type'] or ''}\n"
-            f"matched: {', '.join(matched)}\n"
+            f"matched: {', '.join(r['matched'])}\n"
             f"salary: € {r['salary_from'] or ''} - {r['salary_to'] or ''}\n"
             f"<a href=\"{r['url']}\">Open listing</a>")
     buttons = [[{"text": "⭐ Save",    "callback_data": f"m:{r['id']}:saved"},
@@ -74,7 +72,7 @@ def process_buttons(store):
         parts = q["data"].split(":")
         if len(parts) != 3 or parts[0] != "m" or parts[2] not in STATUSES:
             continue
-        store.set_status(int(parts[1]), parts[2])
+        store.set_status(OWNER_ID, int(parts[1]), parts[2])
         requests.post(f"{API}/editMessageReplyMarkup", timeout=20, json={
             "chat_id": q["message"]["chat"]["id"],
             "message_id": q["message"]["message_id"],

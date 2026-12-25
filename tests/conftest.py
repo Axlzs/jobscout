@@ -9,7 +9,7 @@ import os
 import socket
 from pathlib import Path
 
-os.environ["DATABASE_URL"] = ""                 # -> run.open_store falls back to SQLite
+os.environ["DATABASE_URL"] = ""                 # -> run.py refuses to start without --db-url
 os.environ["TELEGRAM_TOKEN"] = "123456:TEST-TOKEN"
 os.environ["TELEGRAM_CHAT_ID"] = "4242"
 
@@ -26,8 +26,9 @@ if PG_DSN and PG_DSN == dotenv_values(ROOT / ".env").get("DATABASE_URL"):
 PG_RESET = """
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity
  WHERE datname = current_database() AND pid <> pg_backend_pid();
-DROP VIEW  IF EXISTS v_inbox, v_applications;
-DROP TABLE IF EXISTS job_tracking, job_scores, jobs, scrape_runs CASCADE;
+DROP VIEW  IF EXISTS v_inbox, v_applications, v_user_inbox, v_user_applications;
+DROP TABLE IF EXISTS notifications, job_tracking, job_scores, preferences, users,
+                     jobs, scrape_runs, schema_version CASCADE;
 """
 
 
@@ -54,33 +55,22 @@ def offline(monkeypatch):
     monkeypatch.delenv("TELEGRAM_TOKEN", raising=False)
 
 
-def pg_store():
-    """A PgStore on freshly dropped tables, or skip when there's no test database."""
+@pytest.fixture
+def dsn():
+    """URL of an emptied test database, or skip when there isn't one."""
     if not PG_DSN:
         if os.environ.get("CI"):
             pytest.fail("JOBSCOUT_TEST_DSN must be set in CI so Postgres tests run")
         pytest.skip("JOBSCOUT_TEST_DSN not set")
     import psycopg
-    from jobscout.storage_pg import PgStore
     with psycopg.connect(PG_DSN, autocommit=True) as c:
         c.execute(PG_RESET)
-    return PgStore(PG_DSN)
-
-
-@pytest.fixture(params=["sqlite", pytest.param("pg", marks=pytest.mark.pg)])
-def store(request, tmp_path):
-    """Each storage test runs against both backends."""
-    if request.param == "sqlite":
-        from jobscout.storage import Store
-        s = Store(str(tmp_path / "t.sqlite"))
-    else:
-        s = pg_store()
-    yield s
-    s.db.close()       # an open transaction would block the next test's DROP TABLE
+    return PG_DSN
 
 
 @pytest.fixture
-def pg():
-    s = pg_store()
+def store(dsn):
+    from jobscout.storage_pg import PgStore
+    s = PgStore(dsn)
     yield s
-    s.db.close()
+    s.close()          # an open transaction would block the next test's DROP TABLE

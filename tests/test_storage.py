@@ -1,14 +1,12 @@
-"""Store behaviour. Tests taking `store` run on SQLite and on Postgres (when
-JOBSCOUT_TEST_DSN is set), because run.py treats the two as drop-in replacements."""
-import json
-import sqlite3
+"""Store behaviour for a single user. Several users: test_users.py."""
 from datetime import datetime, timedelta, timezone
 
 import run as cli
 from fakes import PAGE1, PAGE2, RELEVANT, cfg, load_all, vac
 from jobscout.models import Job
 from jobscout.sources.cvlv import CvLv
-from jobscout.storage import Store, _content_hash, fingerprint, ts
+from jobscout.storage import _content_hash, fingerprint, ts
+from jobscout.storage_pg import OWNER_ID
 
 
 def titles(rows):
@@ -38,7 +36,7 @@ def test_content_hash_changes_only_when_the_listing_does():
     assert _content_hash(a) != _content_hash(b)
 
 
-# ---------------------------------------------------------------- both backends
+# ---------------------------------------------------------------- database
 
 def test_new_only_once_and_raw_kept(store):
     run = store.start_run("cv.lv")
@@ -47,7 +45,6 @@ def test_new_only_once_and_raw_kept(store):
     jid2, new2 = store.upsert(job, run)
     assert (new1, new2) == (True, False) and jid == jid2
     raw = store.db.execute("SELECT raw FROM jobs").fetchone()["raw"]
-    raw = json.loads(raw) if isinstance(raw, str) else raw        # SQLite text / PG jsonb
     assert raw["positionTitle"] == "DevOps Engineer(DevOps Inženieris)"
 
 
@@ -75,35 +72,35 @@ def test_inbox_and_rescore_on_config_change(store):
     load_all(store)
     assert cli.rescore(store, cfg()) == 4
     assert cli.rescore(store, cfg()) == 0                   # nothing stale
-    assert titles(store.inbox()) == RELEVANT                 # highest score first
+    assert titles(store.inbox(OWNER_ID)) == RELEVANT                 # highest score first
     assert cli.rescore(store, cfg(min_score=20)) == 4       # config changed -> all re-scored
-    assert titles(store.inbox()) == [RELEVANT[0]]
+    assert titles(store.inbox(OWNER_ID)) == [RELEVANT[0]]
 
 
 def test_inbox_filters_by_run_and_date(store):
     run = load_all(store)
     cli.rescore(store, cfg())
-    assert len(store.inbox(run_ids=[run])) == 2
-    assert len(store.inbox(run_ids=[run + 1000])) == 0
-    assert store.inbox(run_ids=[]) == []
-    assert len(store.inbox(only_new_since="2000-01-01T00:00:00Z")) == 2
-    assert store.inbox(only_new_since="2999-01-01T00:00:00Z") == []
+    assert len(store.inbox(OWNER_ID, run_ids=[run])) == 2
+    assert len(store.inbox(OWNER_ID, run_ids=[run + 1000])) == 0
+    assert store.inbox(OWNER_ID, run_ids=[]) == []
+    assert len(store.inbox(OWNER_ID, only_new_since="2000-01-01T00:00:00Z")) == 2
+    assert store.inbox(OWNER_ID, only_new_since="2999-01-01T00:00:00Z") == []
 
 
 def test_hidden_and_applied_leave_inbox(store):
     load_all(store)
     cli.rescore(store, cfg())
-    ids = [r["id"] for r in store.inbox()]
-    store.set_status(ids[0], "applied", cv_file="my_CV_Indra.tex")
-    store.set_status(ids[1], "saved")
-    assert [r["status"] for r in store.inbox()] == ["saved"]
-    store.set_status(ids[0], "interview", notes="call on Friday")   # cv_file kept
-    app = store.db.execute("SELECT * FROM v_applications").fetchone()
+    ids = [r["id"] for r in store.inbox(OWNER_ID)]
+    store.set_status(OWNER_ID, ids[0], "applied", cv_file="my_CV_Indra.tex")
+    store.set_status(OWNER_ID, ids[1], "saved")
+    assert [r["status"] for r in store.inbox(OWNER_ID)] == ["saved"]
+    store.set_status(OWNER_ID, ids[0], "interview", notes="call on Friday")   # cv_file kept
+    app = store.applications(OWNER_ID)[0]
     assert app["id"] == ids[0]                                        # app.py needs it
     assert app["status"] == "interview" and app["cv_file"] == "my_CV_Indra.tex"
     assert app["applied_at"] is not None and app["notes"] == "call on Friday"
-    store.set_status(ids[1], "hidden")
-    assert store.inbox() == []
+    store.set_status(OWNER_ID, ids[1], "hidden")
+    assert store.inbox(OWNER_ID) == []
 
 
 def test_expired_and_cross_board_duplicates(store):
@@ -118,7 +115,7 @@ def test_expired_and_cross_board_duplicates(store):
     store.upsert(dup, run)
     store.upsert(old, run)
     cli.rescore(store, cfg())
-    t = titles(store.inbox())
+    t = titles(store.inbox(OWNER_ID))
     assert t.count(RELEVANT[0]) == 1
     assert "DevOps inženieris" not in t
 
@@ -128,7 +125,7 @@ def test_listing_gone_from_board_for_a_week_leaves_inbox(store):
     cli.rescore(store, cfg())
     store.db.execute("UPDATE jobs SET last_seen_at = '2020-01-01T00:00:00Z' "
                      "WHERE source_id = '1670189'")
-    assert titles(store.inbox()) == [RELEVANT[1]]
+    assert titles(store.inbox(OWNER_ID)) == [RELEVANT[1]]
 
 
 def test_edited_listing_gets_rescored(store):
@@ -145,38 +142,6 @@ def test_edited_listing_gets_rescored(store):
 def test_unscored_rebuilds_jobs_for_the_filter(store):
     run = store.start_run("cv.lv")
     store.upsert(CvLv.parse(PAGE1[0]), run)
-    [(job_id, job)] = list(store.unscored("some-hash"))
+    [(job_id, job)] = list(store.unscored(OWNER_ID, "some-hash"))
     assert isinstance(job, Job)
     assert job.title == RELEVANT[0] and "Terraform" in job.tags and "Docker" in job.description
-
-
-# ---------------------------------------------------------------- SQLite only
-
-def test_sqlite_reopen_keeps_data(tmp_path):
-    path = str(tmp_path / "j.sqlite")
-    load_all(Store(path))
-    again = Store(path)                                      # schema re-applied, no error
-    assert again.db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 4
-    assert again.db.execute("PRAGMA user_version").fetchone()[0] == 1
-
-
-def test_sqlite_rebuilds_outdated_views(tmp_path):
-    path = str(tmp_path / "j.sqlite")
-    store = Store(path)
-    store.db.executescript("DROP VIEW v_applications; "
-                           "CREATE VIEW v_applications AS SELECT title FROM jobs;")
-    again = Store(path)
-    cols = [c[0] for c in again.db.execute("SELECT * FROM v_applications").description]
-    assert cols[0] == "id"
-
-
-def test_sqlite_moves_first_draft_table_aside(tmp_path):
-    path = str(tmp_path / "old.sqlite")
-    db = sqlite3.connect(path)
-    db.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY, title TEXT)")
-    db.execute("INSERT INTO jobs (title) VALUES ('kept')")
-    db.commit()
-    db.close()
-    store = Store(path)
-    assert store.db.execute("SELECT title FROM jobs_legacy").fetchone()[0] == "kept"
-    load_all(store)                                          # new table works
