@@ -1,6 +1,7 @@
 """jobscout: gather listings from several boards into SQLite, keep the relevant ones.
 
     python run.py fetch                 # scrape all sources (this is what cron runs) and sends a telegram notification
+    python run.py fetch --no-notify     # ...without Telegram, e.g. after adding a board
     python run.py list                  # relevant open jobs, from the DB, no network
     python run.py list --new 1          # ...only those first seen in the last 1 day
     python run.py list --csv out.csv
@@ -197,7 +198,9 @@ def main(argv=None) -> int:
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd")
 
-    sub.add_parser("fetch", help="scrape all sources into the DB")
+    p = sub.add_parser("fetch", help="scrape all sources into the DB")
+    p.add_argument("--no-notify", action="store_true",
+                   help="don't send Telegram messages for this run's new jobs")
     p = sub.add_parser("list", help="show relevant open jobs from the DB")
     p.add_argument("--new", type=float, metavar="DAYS", help="only first seen in last DAYS")
     p.add_argument("--csv")
@@ -221,7 +224,10 @@ def main(argv=None) -> int:
 
     if args.cmd == "fetch":
         run_ids = fetch(store, cfg)
-        notify(store, run_ids)
+        if args.no_notify:
+            log.info("--no-notify: not sending Telegram messages for this run")
+        else:
+            notify(store, run_ids)
     elif args.cmd == "list":
         rescore(store, cfg)       # cheap; picks up config edits automatically
         since = _since(args.new)

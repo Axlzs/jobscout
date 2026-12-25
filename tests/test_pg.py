@@ -11,7 +11,7 @@ import pytest
 
 import run as cli
 from conftest import PG_DSN, ROOT
-from fakes import PAGE1, cfg, load_all
+from fakes import PAGE1, RELEVANT, cfg, load_all, vac
 from jobscout.sources.cvlv import CvLv
 
 pytestmark = pytest.mark.pg
@@ -31,6 +31,18 @@ def test_pg_matched_terms_are_an_array(pg):
     load_all(pg)
     cli.rescore(pg, cfg())
     assert "terraform" in pg.inbox()[0]["matched"]
+
+
+def test_pg_semi_relevant_needs_a_matching_term(pg):
+    run = load_all(pg)
+    pg.upsert(CvLv.parse(vac(1, "Tester", "Python")), run)        # below min_score
+    pg.upsert(CvLv.parse(vac(2, "Pavārs", "Virtuve")), run)       # matches nothing
+    cli.rescore(pg, cfg())
+    # the two excluded titles from load_all are left out as well
+    assert {r["title"] for r in pg.semi_relevant()} == {*RELEVANT, "Tester"}
+    marked = next(r["id"] for r in pg.semi_relevant() if r["title"] == "Tester")
+    pg.set_status(marked, "hidden")
+    assert {r["title"] for r in pg.semi_relevant()} == set(RELEVANT)
 
 
 def test_pg_full_text_search(pg):

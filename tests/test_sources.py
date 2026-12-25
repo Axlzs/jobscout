@@ -37,7 +37,7 @@ def test_cvlv_stops_if_api_ignores_offset():
     assert len(jobs) == 2 and len(s.calls) == 2
 
 
-def test_cvlv_respects_max_pages():
+def test_cvlv_respects_max_pages(caplog):
     class Endless(FakeCvLvSession):
         def get_json(self, url, params=None):
             self.calls.append(params)
@@ -48,12 +48,18 @@ def test_cvlv_respects_max_pages():
     s = Endless()
     assert len(list(CvLv(s, keywords=["devops"], page_size=5, max_pages=3).fetch())) == 15
     assert len(s.calls) == 3
+    assert "stopped at max_pages=3 with 15 of 1000000" in caplog.text
 
 
 def test_cvlv_without_keywords_searches_everything_with_extra_params():
     s = FakeCvLvSession(pages=[PAGE1], total=2)
     list(CvLv(s, keywords=[], page_size=2, extra_params={"towns[]": 543}).fetch())
     assert s.calls == [{"limit": 2, "offset": 0, "towns[]": 543}]   # no keywords[] at all
+
+
+def test_cvlv_complete_scrape_does_not_warn(caplog):
+    list(CvLv(FakeCvLvSession(), keywords=[], page_size=2, max_pages=2).fetch())
+    assert "max_pages" not in caplog.text
 
 
 def test_cvlv_stops_on_empty_page():
@@ -79,6 +85,14 @@ def test_cvlv_parse_tolerates_missing_and_bad_fields():
     assert j.company == "" and j.description == "" and j.tags == [] and j.remote == ""
     assert j.published is None and j.expires.year == 2026
     assert j.raw["id"] == 7                            # original record kept
+
+
+def test_cvlv_raw_leaves_out_the_description():
+    v = vac(1, "x", "long text")
+    j = CvLv.parse(v)
+    assert j.description == "long text"
+    assert "positionContent" not in j.raw and j.raw["positionTitle"] == "x"
+    assert v["positionContent"] == "long text"         # the API response isn't modified
 
 
 # ---------------------------------------------------------------- HTML boards
