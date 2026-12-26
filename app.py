@@ -4,10 +4,11 @@ import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-from jobscout.storage_pg import PgStore
+from jobscout.storage_pg import OWNER_ID, PgStore
 
 load_dotenv()
 st.set_page_config(page_title="JobScout", layout="wide")
+USER_ID = OWNER_ID        # until there are logins (phase 4), the dashboard is the owner's
 
 
 @st.cache_resource(ttl=600)
@@ -26,14 +27,14 @@ def status_form(key: str, id_label: str, statuses: list[str]):
     job_id = col1.number_input(id_label, step=1, min_value=0, key=f"{key}_id")
     status = col2.selectbox("Status", statuses, key=f"{key}_status")
     if col3.button("Mark", key=f"{key}_mark") and job_id:
-        store().set_status(int(job_id), status)
+        store().set_status(USER_ID, int(job_id), status)
         st.rerun()
 
 
 inbox_tab, apps_tab, all_open = st.tabs(["Open positions", "Applications", "Semi-relevant open"])
 
 with inbox_tab:
-    df = pd.DataFrame(store().inbox())
+    df = pd.DataFrame(store().inbox(USER_ID))
     st.dataframe(
         df[["id", "score", "title", "company", "remote_type", "salary_from", "url"]],
         column_config={"url": st.column_config.LinkColumn("Listing", display_text="open")},
@@ -41,12 +42,12 @@ with inbox_tab:
     status_form("inbox", "Job id", ["applied", "saved", "interview", "rejected", "hidden"])
 
 with apps_tab:
-    rows = store().db.execute("SELECT id, title, company, status, applied_at, url FROM v_applications").fetchall()
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch', height='content', column_config={"url": st.column_config.LinkColumn("Listing", display_text="open")})
+    rows = store().applications(USER_ID)
+    st.dataframe(pd.DataFrame(rows, columns=["id", "title", "company", "status", "applied_at", "url"]), hide_index=True, width='stretch', height='content', column_config={"url": st.column_config.LinkColumn("Listing", display_text="open")})
     status_form("apps", "Job id", ["interview", "rejected", "hidden"])
 
 with all_open:
-    df = pd.DataFrame(store().all_unexpired())
+    df = pd.DataFrame(store().semi_relevant(USER_ID))
     st.dataframe(
         df[["id", "title", "company", "remote_type", "salary_from", "url"]],
         column_config={"url": st.column_config.LinkColumn("Listing", display_text="open")},

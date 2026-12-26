@@ -1,8 +1,8 @@
-"""PostgreSQL store, a drop-in for storage.Store.  pip install "psycopg[binary]"
+"""PostgreSQL store. Schema lives in schema_pg.sql.
 
-run.py uses this when a database URL is configured (--db-url, the DATABASE_URL
-environment variable, or [database] url in config.toml); otherwise SQLite.
-Schema lives in schema_pg.sql and is applied on every start (it's idempotent).
+Everything about a listing itself is shared; scores, statuses and the inbox
+belong to a user, so those methods all take a user_id. It has no default on
+purpose: forgetting it should be an error, not someone else's data.
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from psycopg.types.json import Jsonb
 from .models import Job
 from .storage import _content_hash, fingerprint
 
+SCHEMA_VERSION = 2
+OWNER_ID = 1          # the first user; owns everything from before there were users
 SCHEMA = (Path(__file__).parent / "schema_pg.sql").read_text(encoding="utf-8")
 
 # One atomic statement: insert, or refresh the existing row. The CTE reads the
@@ -48,19 +50,19 @@ RETURNING id,
 """
 
 UPSERT_SCORE = """
-INSERT INTO job_scores (job_id, score, matched, is_relevant, filter_hash, scored_at)
-VALUES (%(job_id)s, %(score)s, %(matched)s, %(relevant)s, %(filter_hash)s, now())
-ON CONFLICT (job_id) DO UPDATE SET
+INSERT INTO job_scores (user_id, job_id, score, matched, is_relevant, filter_hash, scored_at)
+VALUES (%(user_id)s, %(job_id)s, %(score)s, %(matched)s, %(relevant)s, %(filter_hash)s, now())
+ON CONFLICT (user_id, job_id) DO UPDATE SET
     score = EXCLUDED.score, matched = EXCLUDED.matched,
     is_relevant = EXCLUDED.is_relevant, filter_hash = EXCLUDED.filter_hash,
     scored_at = now()
 """
 
 SET_STATUS = """
-INSERT INTO job_tracking (job_id, status, cv_file, applied_at, notes, updated_at)
-VALUES (%(job_id)s, %(status)s, %(cv_file)s,
+INSERT INTO job_tracking (user_id, job_id, status, cv_file, applied_at, notes, updated_at)
+VALUES (%(user_id)s, %(job_id)s, %(status)s, %(cv_file)s,
         CASE WHEN %(status)s = 'applied' THEN now() END, %(notes)s, now())
-ON CONFLICT (job_id) DO UPDATE SET
+ON CONFLICT (user_id, job_id) DO UPDATE SET
     status     = EXCLUDED.status,
     cv_file    = COALESCE(EXCLUDED.cv_file, job_tracking.cv_file),
     applied_at = COALESCE(job_tracking.applied_at, EXCLUDED.applied_at),
@@ -69,12 +71,72 @@ ON CONFLICT (job_id) DO UPDATE SET
 """
 
 
+class SchemaMismatch(RuntimeError):
+    """The database was made by an older or newer version of this code."""
+
+
+def db_version(db) -> int:
+    """0 = empty database, 1 = from before there were users."""
+    r = db.execute("SELECT to_regclass('public.schema_version') IS NOT NULL AS versioned, "
+                   "to_regclass('public.jobs') IS NOT NULL AS has_jobs").fetchone()
+    if r["versioned"]:
+        return db.execute("SELECT version FROM schema_version").fetchone()["version"]
+    return 1 if r["has_jobs"] else 0
+
+
+def migrate(dsn: str) -> dict:
+    """Bring a version 1 database up to date, giving its scores and statuses to
+    the owner. One transaction: it either all happens or nothing does."""
+    with psycopg.connect(dsn, row_factory=dict_row) as db:     # commits, or rolls back on error
+        db.execute("SELECT pg_advisory_xact_lock(hashtext('jobscout-schema'))")
+        version = db_version(db)
+        if version != 1:
+            return {"from": version, "migrated": False}
+        db.execute("LOCK TABLE jobs, job_scores, job_tracking IN ACCESS EXCLUSIVE MODE")
+        db.execute("""
+            CREATE TEMP TABLE old_scores   ON COMMIT DROP AS TABLE job_scores;
+            CREATE TEMP TABLE old_tracking ON COMMIT DROP AS TABLE job_tracking;
+            DROP VIEW IF EXISTS v_inbox, v_applications;
+            DROP TABLE job_scores, job_tracking;
+        """)
+        db.execute(SCHEMA)
+        scores = db.execute(
+            "INSERT INTO job_scores (user_id, job_id, score, matched, is_relevant, filter_hash, "
+            "scored_at) SELECT %s, job_id, score, matched, is_relevant, filter_hash, scored_at "
+            "FROM old_scores", (OWNER_ID,)).rowcount
+        tracking = db.execute(
+            "INSERT INTO job_tracking (user_id, job_id, status, cv_file, applied_at, notes, "
+            "updated_at) SELECT %s, job_id, status, cv_file, applied_at, notes, updated_at "
+            "FROM old_tracking", (OWNER_ID,)).rowcount
+        return {"from": 1, "migrated": True, "scores": scores, "tracking": tracking}
+
+
 class PgStore:
     def __init__(self, dsn: str):
-        # .db mirrors the SQLite store, so ad-hoc store.db.execute(...) works on both
         self.db = psycopg.connect(dsn, row_factory=dict_row)
-        self.db.execute(SCHEMA)       # idempotent; also creates tables on a fresh database
+        try:
+            self._check_schema()
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _check_schema(self):
+        version = db_version(self.db)
+        if version == 0:              # empty database: create everything
+            self.db.execute("SELECT pg_advisory_xact_lock(hashtext('jobscout-schema'))")
+            if db_version(self.db) == 0:       # nobody else did it while we waited
+                self.db.execute(SCHEMA)
+            version = db_version(self.db)
         self.db.commit()
+        if version < SCHEMA_VERSION:
+            raise SchemaMismatch(f"the database is at version {version}, this code needs "
+                                 f"{SCHEMA_VERSION}. Back it up, then run: python run.py migrate")
+        if version > SCHEMA_VERSION:
+            raise SchemaMismatch(f"the database is at version {version}, newer than this code "
+                                 f"({SCHEMA_VERSION}). Update the code.")
+
+    def close(self):
+        self.db.close()
 
     # ---------------------------------------------------------- runs
     def start_run(self, source: str) -> int:
@@ -107,23 +169,26 @@ class PgStore:
             "fingerprint": fingerprint(job.company, job.title),
             "run_id": run_id,
         }).fetchone()
-        if row["changed"] and not row["inserted"]:   # text changed -> force a re-score
+        if row["changed"] and not row["inserted"]:   # text changed -> force a re-score for everyone
             self.db.execute("DELETE FROM job_scores WHERE job_id = %(id)s",
                             {"id": row["id"]})
         return row["id"], bool(row["inserted"])
 
     # ---------------------------------------------------------- scores
-    def save_score(self, job_id: int, job: Job, relevant: bool, filter_hash: str):
+    def save_score(self, user_id: int, job_id: int, job: Job, relevant: bool,
+                   filter_hash: str):
         self.db.execute(UPSERT_SCORE, {
+            "user_id": user_id,
             "job_id": job_id, "score": job.score, "matched": list(job.matched),
             "relevant": relevant, "filter_hash": filter_hash})
 
-    def unscored(self, filter_hash: str):
-        """Jobs never scored, or scored with an older version of the filter."""
+    def unscored(self, user_id: int, filter_hash: str):
+        """Jobs never scored for this user, or scored with an older version of their filter."""
         rows = self.db.execute(
-            "SELECT j.* FROM jobs j LEFT JOIN job_scores s ON s.job_id = j.id "
+            "SELECT j.* FROM jobs j "
+            "LEFT JOIN job_scores s ON s.job_id = j.id AND s.user_id = %(user_id)s "
             "WHERE s.job_id IS NULL OR s.filter_hash <> %(fh)s",
-            {"fh": filter_hash}).fetchall()
+            {"user_id": user_id, "fh": filter_hash}).fetchall()
         for r in rows:
             yield r["id"], Job(source=r["source"], source_id=r["source_id"],
                                title=r["title"], url=r["url"], company=r["company"] or "",
@@ -131,10 +196,10 @@ class PgStore:
                                tags=list(r["tags"] or []))
 
     # ---------------------------------------------------------- reading
-    def inbox(self, only_new_since: str | None = None,
+    def inbox(self, user_id: int, only_new_since: str | None = None,
               run_ids: list[int] | None = None) -> list[dict]:
         """Relevant open jobs. Narrow to first seen after a time, or in given runs."""
-        sql, args = "SELECT * FROM v_inbox WHERE true", {}
+        sql, args = "SELECT * FROM v_user_inbox WHERE user_id = %(user_id)s", {"user_id": user_id}
         if only_new_since:
             sql += " AND first_seen_at >= %(since)s::timestamptz"
             args["since"] = only_new_since
@@ -145,24 +210,30 @@ class PgStore:
             args["runs"] = list(run_ids)
         return self.db.execute(sql + " ORDER BY score DESC", args).fetchall()
 
-    def all_unexpired(self) -> list[dict]:
-        """Open jobs you haven't marked yet, relevant or not, with the filter's verdict."""
+    def applications(self, user_id: int) -> list[dict]:
+        """What this user applied to and where it stands, newest first."""
+        return self.db.execute("SELECT * FROM v_user_applications WHERE user_id = %(user_id)s "
+                               "ORDER BY applied_at DESC", {"user_id": user_id}).fetchall()
+
+    def semi_relevant(self, user_id: int) -> list[dict]:
+        """Open jobs this user hasn't marked that match at least one filter term, even if they
+        score below min_score. Without this limit it would be all of cv.lv."""
         return self.db.execute("""
             SELECT j.id, j.title, j.company, j.remote_type, j.salary_from, j.salary_to,
                 j.url, j.expires_at, s.score, s.is_relevant, s.matched
             FROM jobs j
-            LEFT JOIN job_tracking t ON t.job_id = j.id
-            LEFT JOIN job_scores   s ON s.job_id = j.id
+            LEFT JOIN job_tracking t ON t.job_id = j.id AND t.user_id = %(user_id)s
+            JOIN job_scores s ON s.job_id = j.id AND s.user_id = %(user_id)s
+                             AND s.score > 0   -- 0 = no term, -1 = excluded title
             WHERE t.job_id IS NULL                                  -- never marked = "new"
             AND (j.expires_at IS NULL OR j.expires_at >= now())   -- open, or no expiry date
             AND j.last_seen_at >= now() - interval '7 days'       -- still listed on the board
             ORDER BY j.salary_from DESC NULLS LAST
-        """).fetchall()
+        """, {"user_id": user_id}).fetchall()
 
-
-    def set_status(self, job_id: int, status: str, cv_file: str | None = None,
-                   notes: str | None = None):
-        self.db.execute(SET_STATUS, {"job_id": job_id, "status": status,
+    def set_status(self, user_id: int, job_id: int, status: str,
+                   cv_file: str | None = None, notes: str | None = None):
+        self.db.execute(SET_STATUS, {"user_id": user_id, "job_id": job_id, "status": status,
                                      "cv_file": cv_file, "notes": notes})
         self.db.commit()
 

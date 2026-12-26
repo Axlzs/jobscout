@@ -1,4 +1,4 @@
-"""run.py: the fetch pipeline and the CLI commands, on a temp SQLite file."""
+"""run.py: the fetch pipeline and the CLI commands, on the test database."""
 import argparse
 import csv
 import json
@@ -6,13 +6,12 @@ from decimal import Decimal
 
 import pytest
 
-import jobscout.storage_pg as storage_pg
 import jobscout.telegram_bot as tg
 import run as cli
 from fakes import FILTER, PAGE1, PAGE2, RELEVANT, cfg, load_all
 from jobscout.sources.base import Source
 from jobscout.sources.cvlv import CvLv
-from jobscout.storage import Store
+from jobscout.storage_pg import OWNER_ID, PgStore
 
 
 class GoodSource(Source):
@@ -48,11 +47,6 @@ def fake_boards(monkeypatch):
     monkeypatch.setattr(cli, "PoliteSession", lambda **kw: object())
 
 
-@pytest.fixture
-def db(tmp_path):
-    return str(tmp_path / "jobs.sqlite")
-
-
 def write_config(tmp_path, sources=()) -> str:
     lines = []
     for s in sources:
@@ -67,12 +61,19 @@ def write_config(tmp_path, sources=()) -> str:
     return str(path)
 
 
+def titles(dsn):
+    s = PgStore(dsn)
+    try:
+        return [r["title"] for r in s.inbox(OWNER_ID)]
+    finally:
+        s.close()
+
+
 # ---------------------------------------------------------------- fetch
 
-def test_fetch_survives_a_broken_source_and_skips_disabled(fake_boards, db):
+def test_fetch_survives_a_broken_source_and_skips_disabled(fake_boards, store):
     config = cfg(sources=[{"type": "broken"}, {"type": "good", "max_pages": 2},
                           {"type": "good", "enabled": False}])
-    store = Store(db)
     run_ids = cli.fetch(store, config)
 
     assert len(run_ids) == 2
@@ -83,39 +84,47 @@ def test_fetch_survives_a_broken_source_and_skips_disabled(fake_boards, db):
     assert runs[0]["error"] == "ConnectionError: site is down"
     assert config["sources"][2] == {"type": "good", "enabled": False}   # config untouched
     # everything got scored; the duplicate ad from "broken" is collapsed in the inbox
-    assert store.db.execute("SELECT count(*) FROM job_scores").fetchone()[0] == 5
-    assert [r["title"] for r in store.inbox(run_ids=run_ids)] == RELEVANT
+    assert store.db.execute("SELECT count(*) AS n FROM job_scores").fetchone()["n"] == 5
+    assert [r["title"] for r in store.inbox(OWNER_ID, run_ids=run_ids)] == RELEVANT
 
 
-def test_second_fetch_finds_nothing_new(fake_boards, db):
-    store = Store(db)
+def test_second_fetch_finds_nothing_new(fake_boards, store):
     config = cfg(sources=[{"type": "good"}])
     cli.fetch(store, config)
     second = cli.fetch(store, config)
-    assert store.db.execute("SELECT new FROM scrape_runs WHERE id = ?", second).fetchone()[0] == 0
-    assert store.inbox(run_ids=second) == []
+    assert store.db.execute("SELECT new FROM scrape_runs WHERE id = %s", second).fetchone()["new"] == 0
+    assert store.inbox(OWNER_ID, run_ids=second) == []
 
 
-def test_fetch_command_notifies_new_relevant_jobs_once(fake_boards, db, tmp_path, monkeypatch):
+def test_fetch_command_notifies_new_relevant_jobs_once(fake_boards, dsn, tmp_path, monkeypatch):
     monkeypatch.setenv("TELEGRAM_TOKEN", "123456:TEST-TOKEN")
     sent = []
     monkeypatch.setattr(tg, "send_job", lambda r: sent.append(r["title"]))
     config = write_config(tmp_path, [{"type": "good"}])
-    assert cli.main(["--config", config, "--db", db, "fetch"]) == 0
+    assert cli.main(["--config", config, "--db-url", dsn, "fetch"]) == 0
     assert sent == RELEVANT
-    assert cli.main(["--config", config, "--db", db, "fetch"]) == 0
+    assert cli.main(["--config", config, "--db-url", dsn, "fetch"]) == 0
     assert sent == RELEVANT                                   # nothing sent twice
 
 
-def test_fetch_without_telegram_token_still_works(fake_boards, db, tmp_path, monkeypatch):
+def test_fetch_no_notify_mutes_that_run_for_good(fake_boards, dsn, tmp_path, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_TOKEN", "123456:TEST-TOKEN")
     monkeypatch.setattr(tg, "send_job", lambda r: pytest.fail("should not send"))
     config = write_config(tmp_path, [{"type": "good"}])
-    assert cli.main(["--config", config, "--db", db, "fetch"]) == 0
+    assert cli.main(["--config", config, "--db-url", dsn, "fetch", "--no-notify"]) == 0
+    assert titles(dsn) == RELEVANT      # still in the inbox
+    assert cli.main(["--config", config, "--db-url", dsn, "fetch"]) == 0        # not sent later either
 
 
-def test_no_command_fetches_and_shows_new(fake_boards, db, tmp_path, capsys):
+def test_fetch_without_telegram_token_still_works(fake_boards, dsn, tmp_path, monkeypatch):
+    monkeypatch.setattr(tg, "send_job", lambda r: pytest.fail("should not send"))
     config = write_config(tmp_path, [{"type": "good"}])
-    assert cli.main(["--config", config, "--db", db]) == 0
+    assert cli.main(["--config", config, "--db-url", dsn, "fetch"]) == 0
+
+
+def test_no_command_fetches_and_shows_new(fake_boards, dsn, tmp_path, capsys):
+    config = write_config(tmp_path, [{"type": "good"}])
+    assert cli.main(["--config", config, "--db-url", dsn]) == 0
     out = capsys.readouterr().out
     assert "2 relevant open jobs" in out and RELEVANT[0] in out
 
@@ -123,9 +132,9 @@ def test_no_command_fetches_and_shows_new(fake_boards, db, tmp_path, capsys):
 # ---------------------------------------------------------------- list / mark / rescore
 
 @pytest.fixture
-def loaded(db, tmp_path):
-    load_all(Store(db))
-    return ["--config", write_config(tmp_path), "--db", db]
+def loaded(store, dsn, tmp_path):
+    load_all(store)
+    return ["--config", write_config(tmp_path), "--db-url", dsn]
 
 
 def test_list(loaded, capsys):
@@ -149,13 +158,13 @@ def test_list_csv(loaded, tmp_path):
     assert rows[0]["matched"].startswith("devops, terraform")      # joined, not JSON
 
 
-def test_mark_and_rescore(loaded, db, capsys):
+def test_mark_and_rescore(loaded, store, capsys):
     assert cli.main([*loaded, "rescore"]) == 0
     assert "re-scored 4 listings" in capsys.readouterr().out
-    job_id = Store(db).inbox()[0]["id"]
+    job_id = store.inbox(OWNER_ID)[0]["id"]
     assert cli.main([*loaded, "mark", str(job_id), "applied", "--cv", "cv.tex"]) == 0
     assert f"job #{job_id} -> applied" in capsys.readouterr().out
-    app = Store(db).db.execute("SELECT * FROM v_applications").fetchone()
+    app = store.applications(OWNER_ID)[0]
     assert app["cv_file"] == "cv.tex" and app["status"] == "applied"
 
 
@@ -166,23 +175,21 @@ def test_mark_rejects_unknown_status(loaded):
 
 # ---------------------------------------------------------------- resend
 
-def test_resend_top_jobs_and_explicit_ids(db, monkeypatch):
+def test_resend_top_jobs_and_explicit_ids(store, monkeypatch):
     sent = []
     monkeypatch.setattr(tg, "send_job", lambda r: sent.append(r["id"]))
-    store = Store(db)
     load_all(store)
     assert cli.resend(store, cfg(), [], limit=1, days=None) == 1
-    top, second = [r["id"] for r in store.inbox()]
+    top, second = [r["id"] for r in store.inbox(OWNER_ID)]
     assert sent == [top]
     assert cli.resend(store, cfg(), [second], limit=1, days=None) == 1
     assert sent == [top, second]
 
 
-def test_resend_reports_failures_and_keeps_going(db, monkeypatch, capsys):
-    store = Store(db)
+def test_resend_reports_failures_and_keeps_going(store, monkeypatch, capsys):
     load_all(store)
     cli.rescore(store, cfg())
-    top, second = [r["id"] for r in store.inbox()]
+    top, second = [r["id"] for r in store.inbox(OWNER_ID)]
 
     def send(r):
         if r["id"] == top:
@@ -195,15 +202,15 @@ def test_resend_reports_failures_and_keeps_going(db, monkeypatch, capsys):
 
 # ---------------------------------------------------------------- helpers
 
-def test_open_store_precedence(monkeypatch, tmp_path):
-    monkeypatch.setattr(storage_pg, "PgStore", lambda url: ("pg", url))
-    args = argparse.Namespace(db_url=None, db=str(tmp_path / "x.sqlite"))
-    assert isinstance(cli.open_store(args, {"database": {}}), Store)
-    assert cli.open_store(args, {"database": {"url": "cfg"}}) == ("pg", "cfg")
+def test_db_url_precedence(monkeypatch):
+    args = argparse.Namespace(db_url=None)
+    with pytest.raises(SystemExit, match="no database configured"):
+        cli.db_url(args, {"database": {}})
+    assert cli.db_url(args, {"database": {"url": "cfg"}}) == "cfg"
     monkeypatch.setenv("DATABASE_URL", "env")
-    assert cli.open_store(args, {"database": {"url": "cfg"}}) == ("pg", "env")
+    assert cli.db_url(args, {"database": {"url": "cfg"}}) == "env"
     args.db_url = "flag"
-    assert cli.open_store(args, {"database": {"url": "cfg"}}) == ("pg", "flag")
+    assert cli.db_url(args, {"database": {"url": "cfg"}}) == "flag"
 
 
 @pytest.mark.parametrize("lo, hi, expected", [

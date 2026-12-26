@@ -79,6 +79,9 @@ class CvLv(Source):
                 offset += len(vacancies)
                 if not vacancies or offset >= total:
                     break
+            else:
+                log.warning("cv.lv kw=%r: stopped at max_pages=%d with %d of %d listings; "
+                            "raise max_pages in config.toml", kw, max_pages, offset, total)
 
     @staticmethod
     def parse(v: dict) -> Job:
@@ -101,5 +104,6 @@ class CvLv(Source):
             published=_dt(v.get("publishDate")),
             expires=_dt(v.get("expirationDate")),
             tags=v.get("keywords") or [],
-            raw=v,
+            # the text is already in `description`; storing it twice doubles the row
+            raw={k: val for k, val in v.items() if k != "positionContent"},
         )
