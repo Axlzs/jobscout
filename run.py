@@ -44,6 +44,7 @@ from jobscout.storage_pg import OWNER_ID, PgStore, SchemaMismatch, migrate
 
 log = logging.getLogger("jobscout")
 STATUSES = ["seen", "saved", "applied", "interview", "offer", "rejected", "hidden"]
+BATCH_SIZE = 200      # listings written per round trip; matches cv.lv's page size
 
 
 def load_config(path: str) -> dict:
@@ -83,13 +84,13 @@ def make_filter(cfg: dict) -> tuple[KeywordFilter, str]:
 def rescore(store: PgStore, cfg: dict) -> int:
     """Score every job that's unscored or was scored by an older filter config."""
     filt, fh = make_filter(cfg)
-    n = 0
+    scored = []
     for job_id, job in list(store.unscored(OWNER_ID, fh)):
         filt.score(job)
-        store.save_score(OWNER_ID, job_id, job, filt.keep(job), fh)
-        n += 1
+        scored.append((job_id, job, filt.keep(job)))
+    store.save_scores(OWNER_ID, scored, fh)
     store.commit()
-    return n
+    return len(scored)
 
 def buttons(store: PgStore):
     from jobscout.telegram_bot import process_buttons
@@ -117,13 +118,24 @@ def fetch(store: PgStore, cfg: dict) -> list[int]:
         run_ids.append(run_id)
         fetched = new = 0
         error = None
+        batch = []
+
+        def save_batch():
+            nonlocal new
+            jobs = batch[:]
+            batch.clear()     # first, so a batch the database rejects isn't retried
+            new += sum(is_new for _, is_new in store.upsert_many(jobs, run_id))
+            store.commit()
+
         try:
-            for job in source.fetch():
-                fetched += 1
-                _, is_new = store.upsert(job, run_id)
-                new += is_new
-                if fetched % 100 == 0:
-                    store.commit()
+            try:
+                for job in source.fetch():
+                    fetched += 1
+                    batch.append(job)
+                    if len(batch) >= BATCH_SIZE:
+                        save_batch()
+            finally:
+                save_batch()  # the rest, also when the source failed partway
         except Exception as e:     # one broken source shouldn't stop the others
             log.exception("source %s failed after %d listings", source.name, fetched)
             error = f"{type(e).__name__}: {e}"

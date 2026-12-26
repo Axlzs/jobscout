@@ -155,9 +155,33 @@ class PgStore:
         self.db.commit()
 
     # ---------------------------------------------------------- jobs
+    # The *_many methods pipeline their statements: a batch costs about one network
+    # round trip instead of one per row, which matters with a remote database.
+    def upsert_many(self, jobs: list[Job], run_id: int) -> list[tuple[int, bool]]:
+        """Insert or refresh listings. Returns (job_id, is_new) for each, in order."""
+        if not jobs:
+            return []
+        rows = []
+        with self.db.cursor() as cur:
+            cur.executemany(UPSERT_JOB, [self._job_params(j, run_id) for j in jobs],
+                            returning=True)
+            while True:                              # one result set per listing
+                rows.append(cur.fetchone())
+                if not cur.nextset():
+                    break
+        stale = [r["id"] for r in rows if r["changed"] and not r["inserted"]]
+        if stale:                       # text changed -> force a re-score for everyone
+            self.db.execute("DELETE FROM job_scores WHERE job_id = ANY(%(ids)s)",
+                            {"ids": stale})
+        return [(r["id"], bool(r["inserted"])) for r in rows]
+
     def upsert(self, job: Job, run_id: int) -> tuple[int, bool]:
-        """Insert or refresh a listing. Returns (job_id, is_new)."""
-        row = self.db.execute(UPSERT_JOB, {
+        """Insert or refresh one listing. Returns (job_id, is_new)."""
+        return self.upsert_many([job], run_id)[0]
+
+    @staticmethod
+    def _job_params(job: Job, run_id: int) -> dict:
+        return {
             "source": job.source, "source_id": job.source_id, "url": job.url,
             "title": job.title, "company": job.company or None,
             "location": job.location or None, "remote_type": job.remote or None,
@@ -168,19 +192,22 @@ class PgStore:
             "content_hash": _content_hash(job),
             "fingerprint": fingerprint(job.company, job.title),
             "run_id": run_id,
-        }).fetchone()
-        if row["changed"] and not row["inserted"]:   # text changed -> force a re-score for everyone
-            self.db.execute("DELETE FROM job_scores WHERE job_id = %(id)s",
-                            {"id": row["id"]})
-        return row["id"], bool(row["inserted"])
+        }
 
     # ---------------------------------------------------------- scores
+    def save_scores(self, user_id: int, scored: list[tuple[int, Job, bool]],
+                    filter_hash: str):
+        """Save (job_id, scored job, is_relevant) triples for one user."""
+        with self.db.cursor() as cur:
+            cur.executemany(UPSERT_SCORE, [
+                {"user_id": user_id, "job_id": job_id, "score": job.score,
+                 "matched": list(job.matched), "relevant": relevant,
+                 "filter_hash": filter_hash}
+                for job_id, job, relevant in scored])
+
     def save_score(self, user_id: int, job_id: int, job: Job, relevant: bool,
                    filter_hash: str):
-        self.db.execute(UPSERT_SCORE, {
-            "user_id": user_id,
-            "job_id": job_id, "score": job.score, "matched": list(job.matched),
-            "relevant": relevant, "filter_hash": filter_hash})
+        self.save_scores(user_id, [(job_id, job, relevant)], filter_hash)
 
     def unscored(self, user_id: int, filter_hash: str):
         """Jobs never scored for this user, or scored with an older version of their filter."""
