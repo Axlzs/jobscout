@@ -45,14 +45,44 @@ Postgres 15 or newer (a free Supabase project works). The schema is in
 | `jobs`                |     | every listing ever seen, relevant or not, plus the board's raw JSON (minus the description, which has its own column) |
 | `scrape_runs`         |     | one row per source per fetch: counts, ok/failed, error text |
 | `users`               |     | who uses this; user 1 is the owner |
-| `preferences`         | yes | their filter (not used yet, the filter is still `config.toml`) |
+| `preferences`         | yes | their filter and daily notification limit; without a row, the owner uses `config.toml` |
 | `job_scores`          | yes | the filter's verdict per job, tagged with a hash of the filter |
 | `job_tracking`        | yes | their actions: saved / applied / interview / hidden, CV sent, notes |
-| `notifications`       | yes | which jobs were sent to them on Telegram (not used yet) |
+| `notifications`       | yes | which jobs were sent to them on Telegram, so nothing is sent twice |
 | `v_user_inbox`        | yes | relevant + still open + not handled, cross-board duplicates collapsed |
 | `v_user_applications` | yes | what they've applied to and its status |
 
-For now the CLI, the bot and the dashboard all act as user 1.
+The dashboard is still only for user 1.
+
+### Other users
+
+Everyone has their own filter, inbox, statuses and notifications. Until there is a
+page for it, you add people yourself with a filter file:
+
+```toml
+# anna.toml - same settings as [filter] in config.toml
+min_score = 4
+exclude_in_title = ["vecākais"]
+[terms]
+accountant = 3
+"grāmatvedis" = 3        # Latvian letters, spaces and symbols need quotes
+```
+
+```
+python run.py user-add Anna --filter anna.toml --chat 12345   # their Telegram chat id
+python run.py --user 2 list                                   # what they would see
+python run.py user-set 2 --max-per-day 10                     # or --filter, --off, --on
+python run.py users
+```
+
+They have to press Start in the bot first, or Telegram won't deliver anything.
+
+### Notifications
+
+After each fetch every active user is sent their new relevant jobs, best first, up
+to `max_per_day` (yours is in `config.toml`); the rest follow the next day. What
+fails to send is retried on the next runs, for 3 days. One user's problem doesn't
+affect the others, and the run only counts as failed if nobody could be reached.
 
 Everything is stored, not only the matches. When you change your keywords,
 `rescore` re-judges the stored rows without scraping again, and a job you

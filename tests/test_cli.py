@@ -99,7 +99,7 @@ def test_second_fetch_finds_nothing_new(fake_boards, store):
 def test_fetch_command_notifies_new_relevant_jobs_once(fake_boards, dsn, tmp_path, monkeypatch):
     monkeypatch.setenv("TELEGRAM_TOKEN", "123456:TEST-TOKEN")
     sent = []
-    monkeypatch.setattr(tg, "send_job", lambda r: sent.append(r["title"]))
+    monkeypatch.setattr(tg, "send_job", lambda r, chat: sent.append(r["title"]))
     config = write_config(tmp_path, [{"type": "good"}])
     assert cli.main(["--config", config, "--db-url", dsn, "fetch"]) == 0
     assert sent == RELEVANT
@@ -109,7 +109,7 @@ def test_fetch_command_notifies_new_relevant_jobs_once(fake_boards, dsn, tmp_pat
 
 def test_fetch_no_notify_mutes_that_run_for_good(fake_boards, dsn, tmp_path, monkeypatch):
     monkeypatch.setenv("TELEGRAM_TOKEN", "123456:TEST-TOKEN")
-    monkeypatch.setattr(tg, "send_job", lambda r: pytest.fail("should not send"))
+    monkeypatch.setattr(tg, "send_job", lambda r, chat: pytest.fail("should not send"))
     config = write_config(tmp_path, [{"type": "good"}])
     assert cli.main(["--config", config, "--db-url", dsn, "fetch", "--no-notify"]) == 0
     assert titles(dsn) == RELEVANT      # still in the inbox
@@ -117,7 +117,7 @@ def test_fetch_no_notify_mutes_that_run_for_good(fake_boards, dsn, tmp_path, mon
 
 
 def test_fetch_without_telegram_token_still_works(fake_boards, dsn, tmp_path, monkeypatch):
-    monkeypatch.setattr(tg, "send_job", lambda r: pytest.fail("should not send"))
+    monkeypatch.setattr(tg, "send_job", lambda r, chat: pytest.fail("should not send"))
     config = write_config(tmp_path, [{"type": "good"}])
     assert cli.main(["--config", config, "--db-url", dsn, "fetch"]) == 0
 
@@ -177,26 +177,26 @@ def test_mark_rejects_unknown_status(loaded):
 
 def test_resend_top_jobs_and_explicit_ids(store, monkeypatch):
     sent = []
-    monkeypatch.setattr(tg, "send_job", lambda r: sent.append(r["id"]))
+    monkeypatch.setattr(tg, "send_job", lambda r, chat: sent.append(r["id"]))
     load_all(store)
-    assert cli.resend(store, cfg(), [], limit=1, days=None) == 1
+    assert cli.resend(store, cfg(), OWNER_ID, [], limit=1, days=None) == 1
     top, second = [r["id"] for r in store.inbox(OWNER_ID)]
     assert sent == [top]
-    assert cli.resend(store, cfg(), [second], limit=1, days=None) == 1
+    assert cli.resend(store, cfg(), OWNER_ID, [second], limit=1, days=None) == 1
     assert sent == [top, second]
 
 
 def test_resend_reports_failures_and_keeps_going(store, monkeypatch, capsys):
     load_all(store)
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     top, second = [r["id"] for r in store.inbox(OWNER_ID)]
 
-    def send(r):
+    def send(r, chat):
         if r["id"] == top:
             raise RuntimeError("Telegram 400: bad request")
 
     monkeypatch.setattr(tg, "send_job", send)
-    assert cli.resend(store, cfg(), [], limit=5, days=1) == 1
+    assert cli.resend(store, cfg(), OWNER_ID, [], limit=5, days=1) == 1
     assert f"not sent: {top}" in capsys.readouterr().out
 
 

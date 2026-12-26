@@ -18,7 +18,7 @@ def test_native_types(store):
 
 def test_matched_terms_are_an_array(store):
     load_all(store)
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     assert "terraform" in store.inbox(OWNER_ID)[0]["matched"]
 
 
@@ -26,7 +26,7 @@ def test_semi_relevant_needs_a_matching_term(store):
     run = load_all(store)
     store.upsert(CvLv.parse(vac(1, "Tester", "Python")), run)        # below min_score
     store.upsert(CvLv.parse(vac(2, "Pavārs", "Virtuve")), run)       # matches nothing
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     # the two excluded titles from load_all are left out as well
     assert {r["title"] for r in store.semi_relevant(OWNER_ID)} == {*RELEVANT, "Tester"}
     marked = next(r["id"] for r in store.semi_relevant(OWNER_ID) if r["title"] == "Tester")

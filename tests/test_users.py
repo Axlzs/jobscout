@@ -5,7 +5,7 @@ import psycopg
 import pytest
 
 import run as cli
-from fakes import PAGE1, PAGE2, RELEVANT, add_user, cfg, load_all
+from fakes import PAGE1, PAGE2, RELEVANT, cfg, load_all
 from jobscout.filtering import KeywordFilter
 from jobscout.sources.cvlv import CvLv
 from jobscout.storage_pg import OWNER_ID, PgStore
@@ -27,8 +27,8 @@ def titles(rows):
 def friend(store):
     """The owner has scored everything with the usual filter; the friend wants IT support."""
     load_all(store)
-    cli.rescore(store, cfg())
-    uid = add_user(store, "friend")
+    cli.rescore(store, cfg(), OWNER_ID)
+    uid = store.add_user("friend")
     score_as(store, uid, windows=2, python=1)
     return uid
 
@@ -36,7 +36,7 @@ def friend(store):
 def test_new_database_has_only_the_owner(store):
     assert [(u["id"], u["name"]) for u in store.db.execute("SELECT * FROM users")] == [
         (OWNER_ID, "owner")]
-    assert add_user(store, "friend") != OWNER_ID
+    assert store.add_user("friend") != OWNER_ID
 
 
 def test_each_user_has_their_own_inbox(store, friend):
@@ -68,7 +68,7 @@ def test_hiding_only_hides_for_yourself(store, friend):
 
 def test_new_filter_only_rescores_that_user(store, friend):
     before = store.inbox(friend)
-    assert cli.rescore(store, cfg(min_score=20)) == 4
+    assert cli.rescore(store, cfg(min_score=20), OWNER_ID) == 4
     assert store.inbox(friend) == before
 
 
@@ -76,7 +76,7 @@ def test_edited_listing_is_rescored_for_everyone(store, friend):
     edited = CvLv.parse(PAGE2[1])
     edited.description += " Kubernetes."
     store.upsert(edited, store.start_run("cv.lv"))
-    assert cli.rescore(store, cfg()) == 1
+    assert cli.rescore(store, cfg(), OWNER_ID) == 1
     assert len(list(store.unscored(friend, "h"))) == 1
 
 
@@ -84,7 +84,7 @@ def test_duplicate_ads_collapse_per_user(store, friend):
     dup = CvLv.parse(PAGE1[0])
     dup.source, dup.source_id = "otherboard", "x1"
     store.upsert(dup, store.start_run("otherboard"))
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     score_as(store, friend, windows=2, python=1)
     for user in (OWNER_ID, friend):
         assert [r["title"] for r in store.inbox(user)].count(RELEVANT[0]) == 1
@@ -107,7 +107,8 @@ def test_unknown_user_cannot_write(store):
 
 
 @pytest.mark.parametrize("method", ["inbox", "applications", "semi_relevant", "set_status",
-                                    "unscored", "save_score"])
+                                    "unscored", "save_score", "save_scores",
+                                    "preferences", "save_preferences", "to_notify", "mark_notified"])
 def test_user_id_is_never_optional(method):
     param = inspect.signature(getattr(PgStore, method)).parameters["user_id"]
     assert param.default is inspect.Parameter.empty

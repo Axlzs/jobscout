@@ -70,16 +70,16 @@ def test_scrape_runs_record_outcome(store):
 
 def test_inbox_and_rescore_on_config_change(store):
     load_all(store)
-    assert cli.rescore(store, cfg()) == 4
-    assert cli.rescore(store, cfg()) == 0                   # nothing stale
+    assert cli.rescore(store, cfg(), OWNER_ID) == 4
+    assert cli.rescore(store, cfg(), OWNER_ID) == 0                   # nothing stale
     assert titles(store.inbox(OWNER_ID)) == RELEVANT                 # highest score first
-    assert cli.rescore(store, cfg(min_score=20)) == 4       # config changed -> all re-scored
+    assert cli.rescore(store, cfg(min_score=20), OWNER_ID) == 4       # config changed -> all re-scored
     assert titles(store.inbox(OWNER_ID)) == [RELEVANT[0]]
 
 
 def test_inbox_filters_by_run_and_date(store):
     run = load_all(store)
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     assert len(store.inbox(OWNER_ID, run_ids=[run])) == 2
     assert len(store.inbox(OWNER_ID, run_ids=[run + 1000])) == 0
     assert store.inbox(OWNER_ID, run_ids=[]) == []
@@ -89,7 +89,7 @@ def test_inbox_filters_by_run_and_date(store):
 
 def test_hidden_and_applied_leave_inbox(store):
     load_all(store)
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     ids = [r["id"] for r in store.inbox(OWNER_ID)]
     store.set_status(OWNER_ID, ids[0], "applied", cv_file="my_CV_Indra.tex")
     store.set_status(OWNER_ID, ids[1], "saved")
@@ -114,7 +114,7 @@ def test_expired_and_cross_board_duplicates(store):
     run = store.start_run("otherboard")
     store.upsert(dup, run)
     store.upsert(old, run)
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     t = titles(store.inbox(OWNER_ID))
     assert t.count(RELEVANT[0]) == 1
     assert "DevOps inženieris" not in t
@@ -122,7 +122,7 @@ def test_expired_and_cross_board_duplicates(store):
 
 def test_listing_gone_from_board_for_a_week_leaves_inbox(store):
     load_all(store)
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     store.db.execute("UPDATE jobs SET last_seen_at = '2020-01-01T00:00:00Z' "
                      "WHERE source_id = '1670189'")
     assert titles(store.inbox(OWNER_ID)) == [RELEVANT[1]]
@@ -130,13 +130,13 @@ def test_listing_gone_from_board_for_a_week_leaves_inbox(store):
 
 def test_edited_listing_gets_rescored(store):
     load_all(store)
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     edited = CvLv.parse(PAGE2[1])
     edited.description += " Kubernetes, Terraform."
     store.upsert(edited, store.start_run("cv.lv"))
-    assert cli.rescore(store, cfg()) == 1
+    assert cli.rescore(store, cfg(), OWNER_ID) == 1
     store.upsert(CvLv.parse(PAGE2[0]), store.start_run("cv.lv"))   # unchanged
-    assert cli.rescore(store, cfg()) == 0
+    assert cli.rescore(store, cfg(), OWNER_ID) == 0
 
 
 def test_unscored_rebuilds_jobs_for_the_filter(store):
@@ -151,11 +151,11 @@ def test_upsert_many_reports_new_and_rescores_changed(store):
     run = store.start_run("cv.lv")
     first = store.upsert_many([CvLv.parse(v) for v in PAGE1], run)
     assert [is_new for _, is_new in first] == [True, True]
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
 
     edited = CvLv.parse({**PAGE1[0], "positionContent": "Only Python now."})
     second = store.upsert_many([CvLv.parse(PAGE2[0]), edited, CvLv.parse(PAGE1[1])], run)
     assert [is_new for _, is_new in second] == [True, False, False]
     assert second[1][0] == first[0][0]              # results come back in input order
-    assert cli.rescore(store, cfg()) == 2           # the new one and the edited one
+    assert cli.rescore(store, cfg(), OWNER_ID) == 2           # the new one and the edited one
     assert store.upsert_many([], run) == []

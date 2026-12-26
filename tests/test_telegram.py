@@ -50,7 +50,7 @@ def api(monkeypatch):
 @pytest.fixture
 def inbox_store(store):
     load_all(store)
-    cli.rescore(store, cfg())
+    cli.rescore(store, cfg(), OWNER_ID)
     return store
 
 
@@ -62,7 +62,7 @@ ROW = {"id": 12, "title": "DevOps <Lead> & Co", "company": 'SIA "A&B"',
 # ---------------------------------------------------------------- send_job
 
 def test_send_job_builds_card_with_buttons(api):
-    tg.send_job(ROW)
+    tg.send_job(ROW, CHAT)
     [msg] = api.sent("sendMessage")
     assert msg["chat_id"] == CHAT and msg["parse_mode"] == "HTML"
     assert "<b>DevOps &lt;Lead&gt; &amp; Co</b>" in msg["text"]
@@ -75,7 +75,7 @@ def test_send_job_builds_card_with_buttons(api):
 
 
 def test_send_job_from_a_database_row(api, inbox_store):
-    tg.send_job(inbox_store.inbox(OWNER_ID)[0])                   
+    tg.send_job(inbox_store.inbox(OWNER_ID)[0], CHAT)                   
     [msg] = api.sent("sendMessage")
     assert "matched: devops, terraform" in msg["text"]
 
@@ -83,12 +83,12 @@ def test_send_job_from_a_database_row(api, inbox_store):
 def test_send_job_raises_on_telegram_error(api):
     api.queued = [Resp(400, {"ok": False, "description": "Bad Request: chat not found"})]
     with pytest.raises(RuntimeError, match="chat not found"):
-        tg.send_job(ROW)
+        tg.send_job(ROW, CHAT)
 
 
 def test_waits_out_flood_control(api):
     api.queued = [Resp(429, {"ok": False, "parameters": {"retry_after": 3}})]
-    tg.send_job(ROW)
+    tg.send_job(ROW, CHAT)
     assert len(api.sent("sendMessage")) == 2
     assert api.slept[0] == 4
 
@@ -96,7 +96,7 @@ def test_waits_out_flood_control(api):
 def test_gives_up_after_three_rate_limits(api):
     api.queued = [Resp(429, {"ok": False, "parameters": {"retry_after": 1}})] * 3
     with pytest.raises(RuntimeError, match="rate-limited"):
-        tg.send_job(ROW)
+        tg.send_job(ROW, CHAT)
 
 
 # ---------------------------------------------------------------- buttons
@@ -124,6 +124,24 @@ def test_process_buttons_applies_only_valid_presses_from_you(api, inbox_store):
     assert edit["message_id"] == 77
     assert edit["reply_markup"]["inline_keyboard"][0][0]["text"] == "✔ hidden"
     assert api.sent("getUpdates")[-1] == {"offset": 16}      # all acknowledged
+
+
+def test_presses_go_to_whoever_tapped(api, inbox_store):
+    friend = inbox_store.add_user("friend")
+    inbox_store.update_user(friend, telegram_chat_id=999)
+    top, second = [r["id"] for r in inbox_store.inbox(OWNER_ID)]
+    api.updates = [press(10, f"m:{top}:applied", user=999), press(11, f"m:{second}:applied")]
+    tg.process_buttons(inbox_store)
+    assert [r["id"] for r in inbox_store.applications(friend)] == [top]
+    assert [r["id"] for r in inbox_store.applications(OWNER_ID)] == [second]
+
+
+def test_one_impossible_press_does_not_block_the_rest(api, inbox_store):
+    top = inbox_store.inbox(OWNER_ID)[0]["id"]
+    api.updates = [press(10, "m:999999:saved"), press(11, "m:abc:saved"), press(12, f"m:{top}:applied")]
+    tg.process_buttons(inbox_store)
+    assert [r["id"] for r in inbox_store.applications(OWNER_ID)] == [top]
+    assert api.sent("getUpdates")[-1] == {"offset": 13}
 
 
 def test_process_buttons_with_nothing_pending(api, inbox_store):

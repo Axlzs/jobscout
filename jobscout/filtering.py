@@ -46,3 +46,29 @@ class KeywordFilter:
 
     def keep(self, job: Job) -> bool:
         return job.score >= self.min_score
+
+
+def check_filter(f: dict) -> dict:
+    """Validate a filter written by a person and fill in the defaults.
+    Raises ValueError with a message that can be shown to them."""
+    def number(name, v, minimum):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not minimum <= v <= 1000:
+            raise ValueError(f"{name} must be a number from {minimum} to 1000, not {v!r}")
+        return float(v)
+
+    unknown = set(f) - {"terms", "exclude_in_title", "title_multiplier", "min_score"}
+    if unknown:
+        raise ValueError(f"unknown filter settings: {', '.join(sorted(unknown))}")
+    terms, exclude = f.get("terms"), f.get("exclude_in_title", [])
+    if not isinstance(terms, dict) or not terms:
+        raise ValueError("the filter needs at least one term")
+    if not isinstance(exclude, list):
+        raise ValueError("exclude_in_title must be a list")
+    for t in [*terms, *exclude]:
+        if not isinstance(t, str) or not t.strip():   # "" would match every job
+            raise ValueError("terms can't be empty")
+    return {"terms": {t.strip(): number(f"weight of {t!r}", w, 0) for t, w in terms.items()},
+            "exclude_in_title": [t.strip() for t in exclude],
+            "title_multiplier": number("title_multiplier", f.get("title_multiplier", 3), 0),
+            # at 0 or below, every job would count as relevant
+            "min_score": number("min_score", f.get("min_score", 4), 0.1)}

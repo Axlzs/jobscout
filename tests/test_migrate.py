@@ -50,7 +50,7 @@ def test_nothing_is_lost_and_it_all_belongs_to_the_owner(v1):
     store = PgStore(v1)
     [app] = store.applications(OWNER_ID)
     assert (app["title"], app["cv_file"], app["notes"]) == (RELEVANT[0], "cv.tex", "called")
-    assert cli.rescore(store, cfg()) == 4                       # and it works as usual
+    assert cli.rescore(store, cfg(), OWNER_ID) == 4                       # and it works as usual
     store.close()
 
 
