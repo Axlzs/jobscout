@@ -145,3 +145,17 @@ def test_unscored_rebuilds_jobs_for_the_filter(store):
     [(job_id, job)] = list(store.unscored(OWNER_ID, "some-hash"))
     assert isinstance(job, Job)
     assert job.title == RELEVANT[0] and "Terraform" in job.tags and "Docker" in job.description
+
+
+def test_upsert_many_reports_new_and_rescores_changed(store):
+    run = store.start_run("cv.lv")
+    first = store.upsert_many([CvLv.parse(v) for v in PAGE1], run)
+    assert [is_new for _, is_new in first] == [True, True]
+    cli.rescore(store, cfg())
+
+    edited = CvLv.parse({**PAGE1[0], "positionContent": "Only Python now."})
+    second = store.upsert_many([CvLv.parse(PAGE2[0]), edited, CvLv.parse(PAGE1[1])], run)
+    assert [is_new for _, is_new in second] == [True, False, False]
+    assert second[1][0] == first[0][0]              # results come back in input order
+    assert cli.rescore(store, cfg()) == 2           # the new one and the edited one
+    assert store.upsert_many([], run) == []
