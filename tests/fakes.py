@@ -80,9 +80,3 @@ class FakeHtmlSession:
             raise page
         return page
 
-
-def add_user(store, name: str) -> int:
-    uid = store.db.execute("INSERT INTO users (name) VALUES (%s) RETURNING id",
-                           (name,)).fetchone()["id"]
-    store.commit()
-    return uid

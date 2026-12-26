@@ -138,6 +138,79 @@ class PgStore:
     def close(self):
         self.db.close()
 
+    # ---------------------------------------------------------- users
+    def users(self, active_only: bool = True) -> list[dict]:
+        return self.db.execute(
+            "SELECT * FROM users WHERE is_active OR %(all)s ORDER BY id",
+            {"all": not active_only}).fetchall()
+
+    def add_user(self, name: str) -> int:
+        user_id = self.db.execute("INSERT INTO users (name) VALUES (%(name)s) RETURNING id",
+                                  {"name": name}).fetchone()["id"]
+        self.db.commit()
+        return user_id
+
+    def update_user(self, user_id: int, telegram_chat_id: int | None = None,
+                    is_active: bool | None = None) -> bool:
+        """Change what's given, keep the rest. False if there's no such user.
+        Someone who is switched back on isn't sent what they missed."""
+        row = self.db.execute(
+            "UPDATE users SET telegram_chat_id = COALESCE(%(chat)s, telegram_chat_id), "
+            "notify_from = CASE WHEN %(active)s::boolean AND NOT is_active THEN now() "
+            "                   ELSE notify_from END, "
+            "is_active = COALESCE(%(active)s, is_active) WHERE id = %(id)s RETURNING id",
+            {"id": user_id, "chat": telegram_chat_id, "active": is_active}).fetchone()
+        self.db.commit()
+        return row is not None
+
+    def preferences(self, user_id: int) -> dict | None:
+        """The user's filter and daily limit, or None if they never saved any."""
+        return self.db.execute(
+            "SELECT terms, exclude_in_title, title_multiplier, min_score, max_per_day "
+            "FROM preferences WHERE user_id = %(user_id)s", {"user_id": user_id}).fetchone()
+
+    def save_preferences(self, user_id: int, filt: dict, max_per_day: int | None = None):
+        """`filt` as returned by filtering.check_filter()."""
+        self.db.execute(
+            "INSERT INTO preferences (user_id, terms, exclude_in_title, title_multiplier, "
+            "min_score, max_per_day) VALUES (%(user_id)s, %(terms)s, %(exclude_in_title)s, "
+            "%(title_multiplier)s, %(min_score)s, COALESCE(%(max)s, 20)) "
+            "ON CONFLICT (user_id) DO UPDATE SET terms = EXCLUDED.terms, "
+            "exclude_in_title = EXCLUDED.exclude_in_title, "
+            "title_multiplier = EXCLUDED.title_multiplier, min_score = EXCLUDED.min_score, "
+            "max_per_day = COALESCE(%(max)s, preferences.max_per_day), updated_at = now()",
+            {**filt, "terms": Jsonb(filt["terms"]), "user_id": user_id, "max": max_per_day})
+        self.db.commit()
+
+    # ---------------------------------------------------------- notifications
+    def to_notify(self, user_id: int, max_per_day: int) -> list[dict]:
+        """New jobs this user hasn't been told about, best first, up to what is left
+        of today's limit. Only from the last 3 days: enough to retry after a failure,
+        without a changed filter digging up everything older."""
+        rows = self.db.execute("""
+            SELECT i.* FROM v_user_inbox i JOIN users u ON u.id = i.user_id
+            WHERE i.user_id = %(user_id)s AND i.status = 'new'
+              AND i.first_seen_at >= GREATEST(u.notify_from, now() - interval '3 days')
+              AND NOT EXISTS (SELECT 1 FROM notifications n
+                              WHERE n.user_id = i.user_id AND n.job_id = i.id)
+            ORDER BY i.score DESC, i.id
+            LIMIT GREATEST(0, %(max)s - (
+                SELECT count(*) FROM notifications n WHERE n.user_id = %(user_id)s
+                AND n.sent_at >= date_trunc('day', now(), 'Europe/Riga')))
+        """, {"user_id": user_id, "max": max_per_day}).fetchall()
+        self.db.commit()          # sending takes a while, don't sit in a transaction
+        return rows
+
+    def mark_notified(self, user_id: int, job_id: int):
+        self.db.execute("INSERT INTO notifications (user_id, job_id) VALUES (%(u)s, %(j)s) "
+                        "ON CONFLICT DO NOTHING", {"u": user_id, "j": job_id})
+        self.db.commit()
+
+    def skip_notifications(self):
+        """Never notify anyone about the jobs known so far."""
+        self.db.execute("UPDATE users SET notify_from = clock_timestamp()")
+        self.db.commit()
+
     # ---------------------------------------------------------- runs
     def start_run(self, source: str) -> int:
         run_id = self.db.execute(
@@ -212,7 +285,8 @@ class PgStore:
     def unscored(self, user_id: int, filter_hash: str):
         """Jobs never scored for this user, or scored with an older version of their filter."""
         rows = self.db.execute(
-            "SELECT j.* FROM jobs j "
+            "SELECT j.id, j.source, j.source_id, j.title, j.url, j.company, j.description, j.tags "
+            "FROM jobs j "
             "LEFT JOIN job_scores s ON s.job_id = j.id AND s.user_id = %(user_id)s "
             "WHERE s.job_id IS NULL OR s.filter_hash <> %(fh)s",
             {"user_id": user_id, "fh": filter_hash}).fetchall()
@@ -266,3 +340,6 @@ class PgStore:
 
     def commit(self):
         self.db.commit()
+
+    def rollback(self):
+        self.db.rollback()

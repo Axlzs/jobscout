@@ -40,7 +40,12 @@ snippet = ".excerpt"
 fetch_details = false
 detail_body = ".vacancy-description"
 
+# ------------------------------------------------------- NOTIFICATIONS
+[notifications]
+max_per_day = 20         # yours; best-scoring jobs go first, the rest wait for tomorrow
+
 # -------------------------------------------------------------- FILTER
+# Your own filter. Other users have theirs in the database (run.py user-add).
 [filter]
 min_score = 4            # tune after a couple of runs
 title_multiplier = 3     # a term in the title counts 3x
