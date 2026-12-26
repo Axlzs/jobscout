@@ -46,7 +46,7 @@ with apps_tab:
     status_form("apps", "Job id", ["interview", "rejected", "hidden"])
 
 with all_open:
-    df = pd.DataFrame(store().all_unexpired())
+    df = pd.DataFrame(store().semi_relevant())
     st.dataframe(
         df[["id", "title", "company", "remote_type", "salary_from", "url"]],
         column_config={"url": st.column_config.LinkColumn("Listing", display_text="open")},

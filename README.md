@@ -14,6 +14,12 @@ python run.py mark 17 hidden  # never show this one again
 python run.py rescore         # after editing the filter in config.toml
 ```
 
+cv.lv is scraped in full (every open listing, about 8 requests), and the filter
+decides what is relevant. After a change that brings in many old listings at
+once, such as a new board, use `python run.py fetch --no-notify` so Telegram
+isn't flooded. On GitHub: Actions → Daily fetch → Run workflow, and untick
+"Send Telegram messages".
+
 Requires Python 3.11+ (uses the built-in `tomllib`).
 
 ## How it fits together
@@ -37,7 +43,7 @@ Two interchangeable backends with the same tables and views:
 
 | table / view     | what it holds |
 |------------------|---------------|
-| `jobs`           | every listing ever seen, relevant or not, plus the board's raw JSON |
+| `jobs`           | every listing ever seen, relevant or not, plus the board's raw JSON (minus the description, which has its own column) |
 | `job_scores`     | the filter's verdict per job, tagged with a hash of the filter config |
 | `job_tracking`   | your actions: saved / applied / interview / hidden, CV sent, notes |
 | `scrape_runs`    | one row per source per fetch: counts, ok/failed, error text |

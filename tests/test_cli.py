@@ -107,6 +107,16 @@ def test_fetch_command_notifies_new_relevant_jobs_once(fake_boards, db, tmp_path
     assert sent == RELEVANT                                   # nothing sent twice
 
 
+def test_fetch_no_notify_mutes_that_run_for_good(fake_boards, db, tmp_path, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_TOKEN", "123456:TEST-TOKEN")
+    monkeypatch.setattr(tg, "send_job", lambda r: pytest.fail("should not send"))
+    config = write_config(tmp_path, [{"type": "good"}])
+    assert cli.main(["--config", config, "--db", db, "fetch", "--no-notify"]) == 0
+    assert [r["title"] for r in Store(db).db.execute(
+        "SELECT title FROM v_inbox ORDER BY score DESC")] == RELEVANT      # still in the inbox
+    assert cli.main(["--config", config, "--db", db, "fetch"]) == 0        # not sent later either
+
+
 def test_fetch_without_telegram_token_still_works(fake_boards, db, tmp_path, monkeypatch):
     monkeypatch.setattr(tg, "send_job", lambda r: pytest.fail("should not send"))
     config = write_config(tmp_path, [{"type": "good"}])

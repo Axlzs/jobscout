@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "31 5 * * *"   # 05:31 UTC = 07:31 in Riga (08:31 in summer)
   workflow_dispatch:
+    inputs:
+      notify:
+        description: "Send Telegram messages for new jobs"
+        type: boolean
+        default: true
 
 permissions:
   contents: read            # the job only needs to read the repo
@@ -32,4 +37,5 @@ jobs:
       - name: Check the database secret is set
         run: test -n "$DATABASE_URL" || { echo "DATABASE_URL secret missing"; exit 1; }
 
-      - run: python run.py fetch
+      # inputs.notify is empty on scheduled runs, so only an unticked box mutes it
+      - run: python run.py fetch ${{ github.event_name == 'workflow_dispatch' && !inputs.notify && '--no-notify' || '' }}

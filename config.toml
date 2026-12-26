@@ -17,13 +17,12 @@ respect_robots = true
 
 [[sources]]
 type = "cvlv"
-# One API search per keyword; results are merged and de-duplicated.
-# cv.lv's search is fuzzy (e.g. "devops" also returns IS analyst ads),
-# which is fine - the filter below cleans that up.
-keywords = ["devops", "python", "javascript", "typescript", "programmētājs",
-            "ci/cd", "postgres", "junior", "jaunākais"]
-page_size = 50
-max_pages = 10
+# No keywords = every open listing on cv.lv (~1500, so ~8 requests of 200).
+# That is fewer requests than one search per keyword, and the filter below
+# decides what is relevant. To search by keyword instead: keywords = ["devops"]
+keywords = []
+page_size = 200
+max_pages = 25           # safety stop at 5000 listings; a warning is logged if it's hit
 
 # Template for a board without a JSON API - fill in the selectors and enable.
 [[sources]]

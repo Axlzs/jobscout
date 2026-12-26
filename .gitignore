@@ -218,4 +218,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# database
 migrate_to_supabase.py
+db_backup/
+
