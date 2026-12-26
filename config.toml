@@ -5,9 +5,8 @@ min_delay = 1.5          # seconds between requests to the same site
 respect_robots = true
 
 # ------------------------------------------------------------ DATABASE
-# Leave unset to use the local jobs.sqlite file. For Postgres, prefer the
-# DATABASE_URL environment variable (keeps the password out of this file),
-# with the password in ~/.pgpass. Example:
+# Prefer the DATABASE_URL environment variable or .env (keeps the password out
+# of this file). Example:
 #   DATABASE_URL=postgresql://jobscout@localhost:5432/jobscout
 [database]
 # url = "postgresql://jobscout@localhost:5432/jobscout"

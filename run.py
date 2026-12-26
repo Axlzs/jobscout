@@ -1,4 +1,4 @@
-"""jobscout: gather listings from several boards into SQLite, keep the relevant ones.
+"""jobscout: gather listings from several boards into Postgres, keep the relevant ones.
 
     python run.py fetch                 # scrape all sources (this is what cron runs) and sends a telegram notification
     python run.py fetch --no-notify     # ...without Telegram, e.g. after adding a board
@@ -9,6 +9,7 @@
     python run.py mark 17 hidden        # never show again
     python run.py rescore               # re-apply the filter after editing config.toml
     python run.py buttons               # process Telegram buttons
+    python run.py migrate               # upgrade an older database (back it up first)
     python run.py resend                # top 3 relevant jobs
     python run.py resend --limit 1      # just one
     python run.py resend 812 845        # these two jobs
@@ -16,8 +17,8 @@
 
 Running with no command does `fetch` and then lists what's new from that run.
 
-Storage: SQLite file (--db) by default. To use Postgres instead, give a URL via
---db-url, the DATABASE_URL environment variable, or [database] url in config.toml.
+Storage: Postgres. Give its URL via --db-url, the DATABASE_URL environment variable
+(or .env file), or [database] url in config.toml.
 """
 from __future__ import annotations
 
@@ -30,13 +31,16 @@ import os
 import sys
 import tomllib
 from datetime import datetime, timedelta, timezone
+
+import psycopg
 from dotenv import load_dotenv
 load_dotenv()
 
 from jobscout.filtering import KeywordFilter
 from jobscout.net import PoliteSession
 from jobscout.sources import REGISTRY
-from jobscout.storage import Store, ts
+from jobscout.storage import ts
+from jobscout.storage_pg import OWNER_ID, PgStore, SchemaMismatch, migrate
 
 log = logging.getLogger("jobscout")
 STATUSES = ["seen", "saved", "applied", "interview", "offer", "rejected", "hidden"]
@@ -49,19 +53,26 @@ def load_config(path: str) -> dict:
 def _since(days):
     return ts(datetime.now(timezone.utc) - timedelta(days=days)) if days else None
 
-def open_store(args, cfg: dict):
-    """Supports both slqlite3 and postgreSQL. Defaults to sqlite3"""
-
+def db_url(args, cfg: dict) -> str:
     url = args.db_url or os.environ.get("DATABASE_URL") or cfg.get("database", {}).get("url")
-    if url:
-        from jobscout.storage_pg import PgStore   # only needs psycopg if you use it
-        return PgStore(url)
-    return Store(args.db)
+    if not url:
+        sys.exit("no database configured: set DATABASE_URL (see .env.example) or pass --db-url")
+    return url
 
 
-def _matched(value) -> list[str]:
-    """SQLite stores matched terms as JSON text, Postgres as a real array."""
-    return json.loads(value) if isinstance(value, str) else list(value or [])
+def run_migration(url: str, yes: bool) -> int:
+    info = psycopg.conninfo.conninfo_to_dict(url)
+    print(f"database: {info.get('dbname')} on {info.get('host')}")
+    if not yes and input("Have you backed it up? Type 'yes' to migrate: ").strip() != "yes":
+        print("nothing changed")
+        return 1
+    r = migrate(url)
+    if r["migrated"]:
+        print(f"migrated: {r['scores']} scores and {r['tracking']} job statuses now belong to "
+              f"user {OWNER_ID}")
+    else:
+        print(f"nothing to migrate (database version {r['from']})")
+    return 0
 
 
 def make_filter(cfg: dict) -> tuple[KeywordFilter, str]:
@@ -69,23 +80,23 @@ def make_filter(cfg: dict) -> tuple[KeywordFilter, str]:
     return KeywordFilter(**cfg["filter"]), fh
 
 
-def rescore(store: Store, cfg: dict) -> int:
+def rescore(store: PgStore, cfg: dict) -> int:
     """Score every job that's unscored or was scored by an older filter config."""
     filt, fh = make_filter(cfg)
     n = 0
-    for job_id, job in list(store.unscored(fh)):
+    for job_id, job in list(store.unscored(OWNER_ID, fh)):
         filt.score(job)
-        store.save_score(job_id, job, filt.keep(job), fh)
+        store.save_score(OWNER_ID, job_id, job, filt.keep(job), fh)
         n += 1
     store.commit()
     return n
 
-def buttons(store: Store):
+def buttons(store: PgStore):
     from jobscout.telegram_bot import process_buttons
     process_buttons(store)
 
 
-def fetch(store: Store, cfg: dict) -> list[int]:
+def fetch(store: PgStore, cfg: dict) -> list[int]:
     """Scrape every enabled source. Returns the scrape_runs ids of this fetch."""
     run_ids: list[int] = []
     http = cfg.get("http", {})
@@ -131,7 +142,7 @@ def notify(store, run_ids):
         log.info("TELEGRAM_TOKEN not set, skipping Telegram notifications")
         return
     from jobscout.telegram_bot import send_job
-    for r in store.inbox(run_ids=run_ids):
+    for r in store.inbox(OWNER_ID, run_ids=run_ids):
         send_job(r)
 
 def format_pay(lo, hi) -> str:
@@ -155,14 +166,14 @@ def show(rows, csv_path: str | None = None) -> None:
         star = "*" if r["status"] == "saved" else " "
         print(f"{star}#{r['id']:<6} [{r['score']:5.1f}] {r['title'][:55]:<55} "
               f"{(r['company'] or '')[:26]:<26} {pay:<11} {r['remote_type'] or '':<12}")
-        print(f"         {r['url']}   matched: {', '.join(_matched(r['matched']))}")
+        print(f"         {r['url']}   matched: {', '.join(r['matched'])}")
     if csv_path:
         with open(csv_path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             keys = list(rows[0].keys()) if rows else []
             w.writerow(keys)
             for r in rows:
-                w.writerow([", ".join(_matched(r[k])) if k == "matched" else r[k]
+                w.writerow([", ".join(r[k]) if k == "matched" else r[k]
                             for k in keys])
         print(f"\nwrote {csv_path}")
 
@@ -170,7 +181,7 @@ def resend(store, cfg, ids, limit, days) -> int:
     """Send inbox jobs to Telegram again, e.g."""
     from jobscout.telegram_bot import send_job      # needs the TELEGRAM_* variables
     rescore(store, cfg)
-    rows = store.inbox(_since(days))
+    rows = store.inbox(OWNER_ID, _since(days))
     if ids:
         wanted = set(ids)
         rows = [r for r in rows if r["id"] in wanted]   # explicit ids: no limit
@@ -193,7 +204,6 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default="config.toml")
-    ap.add_argument("--db", default="jobs.sqlite", help="SQLite file (default)")
     ap.add_argument("--db-url", help="Postgres URL, e.g. postgresql://user@host/jobscout")
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd")
@@ -211,6 +221,8 @@ def main(argv=None) -> int:
     p.add_argument("--notes")
     sub.add_parser("rescore", help="re-apply the filter after editing config.toml")
     sub.add_parser("buttons", help="for telegram bot: process Telegram buttons")
+    p = sub.add_parser("migrate", help="upgrade an older database to the current schema")
+    p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     p = sub.add_parser("resend", help="send relevant jobs to Telegram again (for testing)")
     p.add_argument("ids", nargs="*", type=int, help="specific job ids (default: top jobs)")
     p.add_argument("--limit", type=int, default=3, help="max cards when no ids are given")
@@ -220,7 +232,13 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = load_config(args.config)
-    store = open_store(args, cfg) # Determine database solution - left over from when it was running locally
+    url = db_url(args, cfg)
+    if args.cmd == "migrate":
+        return run_migration(url, args.yes)
+    try:
+        store = PgStore(url)
+    except SchemaMismatch as e:
+        sys.exit(str(e))
 
     if args.cmd == "fetch":
         run_ids = fetch(store, cfg)
@@ -231,9 +249,9 @@ def main(argv=None) -> int:
     elif args.cmd == "list":
         rescore(store, cfg)       # cheap; picks up config edits automatically
         since = _since(args.new)
-        show(store.inbox(since), args.csv)
+        show(store.inbox(OWNER_ID, since), args.csv)
     elif args.cmd == "mark":
-        store.set_status(args.job_id, args.status, args.cv, args.notes)
+        store.set_status(OWNER_ID, args.job_id, args.status, args.cv, args.notes)
         print(f"job #{args.job_id} -> {args.status}")
     elif args.cmd == "rescore":
         print(f"re-scored {rescore(store, cfg)} listings")
@@ -242,7 +260,7 @@ def main(argv=None) -> int:
     elif args.cmd == "resend":
         print(f"sent {resend(store, cfg, args.ids, args.limit, args.new)} cards")
     else:                          # no command: fetch, then show what's new
-        show(store.inbox(run_ids=fetch(store, cfg)))
+        show(store.inbox(OWNER_ID, run_ids=fetch(store, cfg)))
     return 0
 
 

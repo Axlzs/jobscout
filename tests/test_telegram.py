@@ -6,7 +6,7 @@ import pytest
 import jobscout.telegram_bot as tg
 import run as cli
 from fakes import cfg, load_all
-from jobscout.storage import Store
+from jobscout.storage_pg import OWNER_ID
 
 CHAT = 4242
 
@@ -48,8 +48,7 @@ def api(monkeypatch):
 
 
 @pytest.fixture
-def inbox_store(tmp_path):
-    store = Store(str(tmp_path / "t.sqlite"))
+def inbox_store(store):
     load_all(store)
     cli.rescore(store, cfg())
     return store
@@ -75,8 +74,8 @@ def test_send_job_builds_card_with_buttons(api):
     assert api.slept and api.slept[-1] >= 1                  # stays under 1 msg/s
 
 
-def test_send_job_from_a_sqlite_row(api, inbox_store):
-    tg.send_job(inbox_store.inbox()[0])                     # matched is JSON text here
+def test_send_job_from_a_database_row(api, inbox_store):
+    tg.send_job(inbox_store.inbox(OWNER_ID)[0])                   
     [msg] = api.sent("sendMessage")
     assert "matched: devops, terraform" in msg["text"]
 
@@ -109,7 +108,7 @@ def press(update_id, data, user=CHAT, message_id=77):
 
 
 def test_process_buttons_applies_only_valid_presses_from_you(api, inbox_store):
-    top, second = [r["id"] for r in inbox_store.inbox()]
+    top, second = [r["id"] for r in inbox_store.inbox(OWNER_ID)]
     api.updates = [
         press(10, f"m:{top}:hidden"),
         press(11, f"m:{second}:hidden", user=999),          # someone else
@@ -120,7 +119,7 @@ def test_process_buttons_applies_only_valid_presses_from_you(api, inbox_store):
     ]
     tg.process_buttons(inbox_store)
 
-    assert [r["id"] for r in inbox_store.inbox()] == [second]
+    assert [r["id"] for r in inbox_store.inbox(OWNER_ID)] == [second]
     [edit] = api.sent("editMessageReplyMarkup")
     assert edit["message_id"] == 77
     assert edit["reply_markup"]["inline_keyboard"][0][0]["text"] == "✔ hidden"

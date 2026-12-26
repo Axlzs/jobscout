@@ -5,8 +5,9 @@ your keywords, and shows only the relevant ones, and on repeat runs only the
 ones you haven't seen yet.
 
 ```
-pip install requests beautifulsoup4
-python run.py fetch           # scrape everything into jobs.sqlite (run this daily)
+pip install -r requirements.txt
+cp .env.example .env           # then fill in DATABASE_URL
+python run.py fetch           # scrape everything into the database (run this daily)
 python run.py list            # relevant open jobs, read from the DB, no network
 python run.py list --new 1    # ...only ones first seen in the last day
 python run.py mark 42 applied --cv my_CV_Indra.tex
@@ -30,58 +31,41 @@ config.toml ──► sources/  (one class per board)  ──► Job objects
                  └─ html_board.py generic CSS-selector scraper
                                   │
                  filtering.py  ◄──┘  keyword score, title excludes
-                 storage.py         SQLite: dedupe + "is this new?"
-                 storage_pg.py      same, for Postgres (used when DATABASE_URL is set)
+                 storage_pg.py      Postgres: dedupe, "is this new?", per-user data
                  run.py             CLI, prints table / writes CSV
 ```
 
 ## The database
 
-Two interchangeable backends with the same tables and views:
-`jobscout/schema_sqlite.sql` (default, zero setup, a `jobs.sqlite` file) and
-`jobscout/schema_pg.sql` (Postgres).
+Postgres 15 or newer (a free Supabase project works). The schema is in
+`jobscout/schema_pg.sql`. Listings are shared; everything else belongs to a user.
 
-| table / view     | what it holds |
-|------------------|---------------|
-| `jobs`           | every listing ever seen, relevant or not, plus the board's raw JSON (minus the description, which has its own column) |
-| `job_scores`     | the filter's verdict per job, tagged with a hash of the filter config |
-| `job_tracking`   | your actions: saved / applied / interview / hidden, CV sent, notes |
-| `scrape_runs`    | one row per source per fetch: counts, ok/failed, error text |
-| `v_inbox`        | relevant + still open + not handled, cross-board duplicates collapsed |
-| `v_applications` | what you've applied to and its status |
+| table / view          | per user? | what it holds |
+|-----------------------|-----------|---------------|
+| `jobs`                |     | every listing ever seen, relevant or not, plus the board's raw JSON (minus the description, which has its own column) |
+| `scrape_runs`         |     | one row per source per fetch: counts, ok/failed, error text |
+| `users`               |     | who uses this; user 1 is the owner |
+| `preferences`         | yes | their filter (not used yet, the filter is still `config.toml`) |
+| `job_scores`          | yes | the filter's verdict per job, tagged with a hash of the filter |
+| `job_tracking`        | yes | their actions: saved / applied / interview / hidden, CV sent, notes |
+| `notifications`       | yes | which jobs were sent to them on Telegram (not used yet) |
+| `v_user_inbox`        | yes | relevant + still open + not handled, cross-board duplicates collapsed |
+| `v_user_applications` | yes | what they've applied to and its status |
+
+For now the CLI, the bot and the dashboard all act as user 1.
 
 Everything is stored, not only the matches. When you change your keywords,
 `rescore` re-judges the stored rows without scraping again, and a job you
 filtered out last week can show up now.
 
-Open it with any SQLite tool (`sqlite3 jobs.sqlite`, DB Browser for SQLite,
-or DBeaver) for your own queries, e.g. "which companies post DevOps roles
-most often":
+Open it with any Postgres tool (`psql`, DBeaver, the Supabase SQL editor) for your
+own queries. Always filter per-user tables and views by `user_id`:
 
 ```sql
-SELECT company, COUNT(*) FROM jobs j JOIN job_scores s ON s.job_id = j.id
-WHERE s.is_relevant GROUP BY company ORDER BY 2 DESC LIMIT 10;
-```
+-- which companies post relevant roles most often
+SELECT company, count(*) FROM jobs j JOIN job_scores s ON s.job_id = j.id
+WHERE s.user_id = 1 AND s.is_relevant GROUP BY company ORDER BY 2 DESC LIMIT 10;
 
-### Using Postgres
-
-```
-pip install "psycopg[binary]"
-createuser jobscout && createdb -O jobscout jobscout
-echo "localhost:5432:jobscout:jobscout:YOUR_PASSWORD" >> ~/.pgpass && chmod 600 ~/.pgpass
-export DATABASE_URL=postgresql://jobscout@localhost:5432/jobscout
-python run.py fetch           # creates the tables on first run
-```
-
-The same commands then work against Postgres. Instead of the environment
-variable you can pass `--db-url` or set `[database] url` in `config.toml`.
-Keep the password in `~/.pgpass` rather than the URL.
-
-What Postgres adds over SQLite: real timestamps, `tags`/`matched` as arrays,
-the board's raw record as queryable `jsonb`, and a full-text index over every
-listing ever scraped:
-
-```sql
 -- search everything, ranked: DevOps roles that mention Terraform but not Azure
 SELECT title, company, url FROM jobs
 WHERE search @@ websearch_to_tsquery('simple', 'devops terraform -azure')
@@ -89,32 +73,37 @@ ORDER BY ts_rank(search, websearch_to_tsquery('simple', 'devops terraform -azure
 
 -- pull a field the parser doesn't extract, straight from the raw record
 SELECT title, raw->>'remoteWork' FROM jobs WHERE source = 'cv.lv';
-
--- most common employer tags among relevant jobs
-SELECT tag, count(*) FROM jobs j JOIN job_scores s ON s.job_id = j.id,
-       unnest(j.tags) AS tag
-WHERE s.is_relevant GROUP BY tag ORDER BY 2 DESC LIMIT 15;
 ```
+
+### Setting it up, and upgrading
+
+Tables are created on the first run against an empty database. An existing
+database is never changed on its own: when the code needs a newer schema, every
+command stops and tells you to run
+
+```
+pg_dump -Fc "$DATABASE_URL" -f db_backup/jobscout-$(date +%F).dump   # back up first
+python run.py migrate
+```
+
+Deploy the new code right after migrating; the old code can't save scores or
+statuses in an upgraded database.
 
 
 ## Tests
 
 ```
 pip install -r requirements-dev.txt
-python -m pytest                                  # offline, SQLite only
-```
-
-The tests never touch the network, Supabase or Telegram: `tests/conftest.py`
-blanks `DATABASE_URL` and the bot token before `.env` is loaded, and fails any
-test that tries to open an outside connection.
-
-Storage tests run against both SQLite and Postgres. The Postgres half is skipped
-unless you point it at a **throwaway** database (it drops the tables):
-
-```
-createdb jobscout_test
 JOBSCOUT_TEST_DSN=postgresql://localhost/jobscout_test python -m pytest
 ```
+
+Point it at a **throwaway** database: the tests drop all tables in it. Without
+the variable, everything that needs a database is skipped. `./full_test.sh` does
+it all in Docker.
+
+The tests never touch cv.lv, Supabase or Telegram: `tests/conftest.py` blanks
+`DATABASE_URL` and the bot token before `.env` is loaded, and fails any test that
+tries to open an outside connection.
 
 On GitHub, `.github/workflows/tests.yml` runs the whole suite, including
 Postgres in a service container, on every pull request to `main`.
@@ -124,14 +113,6 @@ Postgres in a service container, on every pull request to `main`.
 Linux / macOS (`crontab -e`), every day at 08:15:
 
 ```
-15 8 * * * cd /path/to/jobscout && /usr/bin/python3 run.py fetch >> fetch.log 2>&1
-```
-
-With Postgres, put the URL in the crontab itself, because cron doesn't
-load your shell profile (the password still comes from `~/.pgpass`):
-
-```
-DATABASE_URL=postgresql://jobscout@localhost:5432/jobscout
 15 8 * * * cd /path/to/jobscout && /usr/bin/python3 run.py fetch >> fetch.log 2>&1
 ```
 
