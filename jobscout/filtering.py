@@ -67,6 +67,10 @@ def check_filter(f: dict) -> dict:
     for t in [*terms, *exclude]:
         if not isinstance(t, str) or not t.strip():   # "" would match every job
             raise ValueError("terms can't be empty")
+        if len(t) > 100:
+            raise ValueError(f"{t[:20]!r}... is longer than 100 characters")
+    if len(terms) + len(exclude) > 300:              # scoring time grows with every term
+        raise ValueError("a filter can have at most 300 terms")
     return {"terms": {t.strip(): number(f"weight of {t!r}", w, 0) for t, w in terms.items()},
             "exclude_in_title": [t.strip() for t in exclude],
             "title_multiplier": number("title_multiplier", f.get("title_multiplier", 3), 0),
