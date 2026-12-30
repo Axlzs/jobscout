@@ -10,7 +10,8 @@
     python run.py rescore               # re-apply the filter after editing config.toml
     python run.py buttons               # process Telegram buttons
     python run.py users                 # who uses this, and their limits
-    python run.py user-add Anna --filter anna.toml --chat 12345
+    python run.py user-add Anna --email anna@gmail.com   # invite someone to the dashboard
+    python run.py user-set 1 --email you@gmail.com       # the address you log in with
     python run.py user-set 2 --filter anna.toml --max-per-day 10
     python run.py user-set 2 --off      # pause someone (--on to resume)
     python run.py --user 2 list         # list, mark, rescore and resend as someone else
@@ -31,8 +32,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
-import json
 import logging
 import os
 import sys
@@ -43,9 +42,10 @@ import psycopg
 from dotenv import load_dotenv
 load_dotenv()
 
-from jobscout.filtering import KeywordFilter, check_filter
+from jobscout.filtering import check_filter
 from jobscout.notify import chat_for, notify_all
 from jobscout.net import PoliteSession
+from jobscout.scoring import make_filter, rescore, rescore_all, user_settings
 from jobscout.sources import REGISTRY
 from jobscout.storage import ts
 from jobscout.storage_pg import OWNER_ID, PgStore, SchemaMismatch, migrate
@@ -82,48 +82,6 @@ def run_migration(url: str, yes: bool) -> int:
     else:
         print(f"nothing to migrate (database version {r['from']})")
     return 0
-
-
-def make_filter(settings: dict) -> tuple[KeywordFilter, str]:
-    """A filter and its hash, from the settings in a [filter] section."""
-    fh = hashlib.sha1(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:12]
-    return KeywordFilter(**settings), fh
-
-
-def user_settings(store: PgStore, cfg: dict, user_id: int) -> tuple[dict | None, int]:
-    """A user's (filter settings, max notifications per day). Saved preferences win;
-    without any, the owner uses config.toml and anyone else has no filter yet (None)."""
-    prefs = store.preferences(user_id)
-    if prefs:
-        limit = prefs.pop("max_per_day")
-        return prefs, limit
-    limit = cfg.get("notifications", {}).get("max_per_day", 20)
-    return (cfg["filter"] if user_id == OWNER_ID else None), limit
-
-
-def rescore(store: PgStore, cfg: dict, user_id: int) -> int:
-    """Score every job that's unscored for this user or was scored by an older filter."""
-    settings, _ = user_settings(store, cfg, user_id)
-    if settings is None:
-        log.info("user %s has no filter yet, nothing to score", user_id)
-        return 0
-    filt, fh = make_filter(settings)
-    scored = []
-    for job_id, job in store.unscored(user_id, fh):
-        filt.score(job)
-        scored.append((job_id, job, filt.keep(job)))
-    store.save_scores(user_id, scored, fh)
-    store.commit()
-    return len(scored)
-
-
-def rescore_all(store: PgStore, cfg: dict) -> None:
-    for user in store.users():
-        try:
-            log.info("user %s: scored %d listings", user["id"], rescore(store, cfg, user["id"]))
-        except Exception:           # one user's broken filter shouldn't stop the others
-            log.exception("scoring for user %s failed", user["id"])
-            store.rollback()
 
 
 def buttons(store: PgStore):
@@ -216,12 +174,17 @@ def save_user(store, cfg, args) -> None:
             if filt is None:
                 sys.exit("give them a filter first (--filter)")
             filt = check_filter(filt)
-    user_id = store.add_user(args.name) if args.cmd == "user-add" else args.id
+    if args.email is not None and "@" not in args.email:
+        sys.exit(f"{args.email!r} is not an email address")
     try:
-        store.update_user(user_id, args.chat, getattr(args, "active", None))
+        if args.cmd == "user-add":
+            user_id = store.add_user(args.name, args.email, args.chat)
+        else:
+            user_id = args.id
+            store.update_user(user_id, args.chat, args.active, args.email)
     except psycopg.errors.UniqueViolation:
         store.rollback()
-        sys.exit(f"user {user_id}: chat {args.chat} already belongs to someone else")
+        sys.exit("nothing saved: that email or chat already belongs to someone else")
     if filt is not None:
         store.save_preferences(user_id, filt, args.max_per_day)
         print(f"user {user_id}: filter saved, {rescore(store, cfg, user_id)} listings scored, "
@@ -236,6 +199,7 @@ def show_users(store, cfg) -> None:
         settings, limit = user_settings(store, cfg, u["id"])
         terms = f"{len(settings['terms'])} terms" if settings else "none"
         print(f"#{u['id']:<3} {u['name']:<20} {'on ' if u['is_active'] else 'off'}  "
+              f"login: {u['email'] or 'no':<25}  "
               f"telegram: {'yes' if chat_for(u) else 'no ':<3}  "
               f"filter: {terms:<9}  "
               f"max {limit}/day  {len(store.inbox(u['id']))} relevant")
@@ -331,6 +295,7 @@ def main(argv=None) -> int:
     change.add_argument("--on", dest="active", action="store_true", default=None)
     change.add_argument("--off", dest="active", action="store_false")
     for p in (add, change):
+        p.add_argument("--email", help="the Google account they log in with")
         p.add_argument("--filter", metavar="FILE", help="TOML file with their filter")
         p.add_argument("--chat", type=int, help="their Telegram chat id")
         p.add_argument("--max-per-day", type=int, help="most notifications in one day")

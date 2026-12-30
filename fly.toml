@@ -1,0 +1,21 @@
+# The dashboard on Fly.io. First-time setup is in the README.
+app = "CHANGE-ME"               # must be unique on Fly.io; becomes https://<app>.fly.dev
+primary_region = "fra"          # Frankfurt, next to the Supabase database (eu-central-1)
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"   # sleep when nobody is using it...
+  auto_start_machines = true    # ...and wake up on the next visit
+  min_machines_running = 0      # 1 = never sleep
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/_stcore/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

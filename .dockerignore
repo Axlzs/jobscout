@@ -1,0 +1,9 @@
+# Only what the dashboard needs. An allowlist, so that .env, database backups and
+# anything added later can't end up in the image by accident.
+*
+!requirements.txt
+!config.toml
+!app.py
+!dashboard.py
+!jobscout
+**/__pycache__

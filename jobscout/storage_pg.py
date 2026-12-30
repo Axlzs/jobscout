@@ -71,6 +71,10 @@ ON CONFLICT (user_id, job_id) DO UPDATE SET
 """
 
 
+def _email(address: str | None) -> str | None:
+    return address.strip().lower() if address else None
+
+
 class SchemaMismatch(RuntimeError):
     """The database was made by an older or newer version of this code."""
 
@@ -144,22 +148,32 @@ class PgStore:
             "SELECT * FROM users WHERE is_active OR %(all)s ORDER BY id",
             {"all": not active_only}).fetchall()
 
-    def add_user(self, name: str) -> int:
-        user_id = self.db.execute("INSERT INTO users (name) VALUES (%(name)s) RETURNING id",
-                                  {"name": name}).fetchone()["id"]
+    def user_by_email(self, email: str) -> dict | None:
+        """The active user who logs in with this address."""
+        return self.db.execute("SELECT * FROM users WHERE email = %(email)s AND is_active",
+                               {"email": _email(email)}).fetchone()
+
+    def add_user(self, name: str, email: str | None = None,
+                 telegram_chat_id: int | None = None) -> int:
+        user_id = self.db.execute(
+            "INSERT INTO users (name, email, telegram_chat_id) "
+            "VALUES (%(name)s, %(email)s, %(chat)s) RETURNING id",
+            {"name": name, "email": _email(email), "chat": telegram_chat_id}).fetchone()["id"]
         self.db.commit()
         return user_id
 
     def update_user(self, user_id: int, telegram_chat_id: int | None = None,
-                    is_active: bool | None = None) -> bool:
+                    is_active: bool | None = None, email: str | None = None) -> bool:
         """Change what's given, keep the rest. False if there's no such user.
         Someone who is switched back on isn't sent what they missed."""
         row = self.db.execute(
             "UPDATE users SET telegram_chat_id = COALESCE(%(chat)s, telegram_chat_id), "
+            "email = COALESCE(%(email)s, email), "
             "notify_from = CASE WHEN %(active)s::boolean AND NOT is_active THEN now() "
             "                   ELSE notify_from END, "
             "is_active = COALESCE(%(active)s, is_active) WHERE id = %(id)s RETURNING id",
-            {"id": user_id, "chat": telegram_chat_id, "active": is_active}).fetchone()
+            {"id": user_id, "chat": telegram_chat_id, "active": is_active,
+             "email": _email(email)}).fetchone()
         self.db.commit()
         return row is not None
 
@@ -291,10 +305,20 @@ class PgStore:
             "WHERE s.job_id IS NULL OR s.filter_hash <> %(fh)s",
             {"user_id": user_id, "fh": filter_hash}).fetchall()
         for r in rows:
-            yield r["id"], Job(source=r["source"], source_id=r["source_id"],
-                               title=r["title"], url=r["url"], company=r["company"] or "",
-                               description=r["description"] or "",
-                               tags=list(r["tags"] or []))
+            yield r["id"], self._job(r)
+
+    def open_jobs(self) -> list[Job]:
+        """Every open listing, for trying out a filter. Nothing in it is per user."""
+        return [self._job(r) for r in self.db.execute(
+            "SELECT source, source_id, title, url, company, description, tags FROM jobs "
+            "WHERE (expires_at IS NULL OR expires_at >= now()) "
+            "AND last_seen_at >= now() - interval '7 days'").fetchall()]
+
+    @staticmethod
+    def _job(r: dict) -> Job:
+        return Job(source=r["source"], source_id=r["source_id"], title=r["title"], url=r["url"],
+                   company=r["company"] or "", description=r["description"] or "",
+                   tags=list(r["tags"] or []))
 
     # ---------------------------------------------------------- reading
     def inbox(self, user_id: int, only_new_since: str | None = None,

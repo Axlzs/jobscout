@@ -33,6 +33,7 @@ config.toml ──► sources/  (one class per board)  ──► Job objects
                  filtering.py  ◄──┘  keyword score, title excludes
                  storage_pg.py      Postgres: dedupe, "is this new?", per-user data
                  run.py             CLI, prints table / writes CSV
+                 app.py             web dashboard with Google login
 ```
 
 ## The database
@@ -45,19 +46,32 @@ Postgres 15 or newer (a free Supabase project works). The schema is in
 | `jobs`                |     | every listing ever seen, relevant or not, plus the board's raw JSON (minus the description, which has its own column) |
 | `scrape_runs`         |     | one row per source per fetch: counts, ok/failed, error text |
 | `users`               |     | who uses this; user 1 is the owner |
-| `preferences`         | yes | their filter and daily notification limit; without a row, the owner uses `config.toml` |
+| `preferences`         | yes | their filter and daily notification limit, from the Preferences tab; without a row, the owner uses `config.toml` |
 | `job_scores`          | yes | the filter's verdict per job, tagged with a hash of the filter |
 | `job_tracking`        | yes | their actions: saved / applied / interview / hidden, CV sent, notes |
 | `notifications`       | yes | which jobs were sent to them on Telegram, so nothing is sent twice |
 | `v_user_inbox`        | yes | relevant + still open + not handled, cross-board duplicates collapsed |
 | `v_user_applications` | yes | what they've applied to and its status |
 
-The dashboard is still only for user 1.
-
 ### Other users
 
-Everyone has their own filter, inbox, statuses and notifications. Until there is a
-page for it, you add people yourself with a filter file:
+Everyone has their own filter, inbox, statuses and notifications. Invite someone with
+the address of their Google account; they log in to the dashboard and set up their own
+filter on the Preferences tab:
+
+```
+python run.py user-add Anna --email anna@gmail.com
+python run.py user-set 2 --off        # no more access or notifications (--on to undo)
+python run.py users
+```
+
+For Telegram they have to press Start in the bot, and you add their chat id with
+`user-set 2 --chat 12345`.
+
+Your own filter is in `config.toml` until you press Save on the Preferences tab. From
+then on the saved one is used, for you too.
+
+A filter can also be loaded from a file:
 
 ```toml
 # anna.toml - same settings as [filter] in config.toml
@@ -69,13 +83,9 @@ accountant = 3
 ```
 
 ```
-python run.py user-add Anna --filter anna.toml --chat 12345   # their Telegram chat id
+python run.py user-set 2 --filter anna.toml --max-per-day 10
 python run.py --user 2 list                                   # what they would see
-python run.py user-set 2 --max-per-day 10                     # or --filter, --off, --on
-python run.py users
 ```
-
-They have to press Start in the bot first, or Telegram won't deliver anything.
 
 ### Notifications
 
@@ -119,6 +129,42 @@ python run.py migrate
 Deploy the new code right after migrating; the old code can't save scores or
 statuses in an upgraded database.
 
+
+## The dashboard
+
+`app.py` starts the web app and passes on the login settings, `dashboard.py` is the page.
+Google only confirms who someone is; whether they get in depends on the `users` table.
+
+### Google login, once
+
+1. In the [Google Cloud console](https://console.cloud.google.com/auth/overview), create a
+   project and set up the consent screen: audience "External". The app only asks for name
+   and email.
+2. Under Clients, create an OAuth client of type "Web application" with these authorized
+   redirect URIs (the second one once you know your Fly.io app name):
+   - `http://localhost:8501/oauth2callback`
+   - `https://<app>.fly.dev/oauth2callback`
+3. Put the client id, the client secret and your own `COOKIE_SECRET` in `.env`, see
+   `.env.example`.
+4. Allow yourself in: `python run.py user-set 1 --email you@gmail.com`
+
+Then `streamlit run app.py`.
+
+### Fly.io, once
+
+```
+fly auth login
+fly apps create <app>             # then put the same name in fly.toml
+grep -E '^(DATABASE_URL|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|COOKIE_SECRET)=' .env | fly secrets import --stage
+fly deploy --ha=false             # one machine is enough
+```
+
+After that, `fly deploy` publishes a new version. It sleeps when nobody uses it and wakes up
+on the next visit; `min_machines_running` in `fly.toml` changes that. `fly logs` shows
+what it is doing. The image only contains the files allowed in `.dockerignore`.
+
+If `COOKIE_SECRET` leaks, replace it: whoever has it can log in as any user. Changing it
+logs everyone out.
 
 ## Tests
 
