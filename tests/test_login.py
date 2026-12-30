@@ -56,6 +56,15 @@ def test_visitor_only_sees_the_login_button(open_as):
     at = open_as(None)
     assert_locked_out(at)
     assert [b.label for b in at.button] == ["Log in with Google"]
+    assert "(/privacy)" in page_text(at)
+
+
+def test_privacy_policy_is_public():
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from jobscout.privacy import ROUTES
+    r = TestClient(Starlette(routes=ROUTES)).get("/privacy")
+    assert r.status_code == 200 and "privacy policy" in r.text
 
 
 def test_uninvited_account_is_refused(open_as):

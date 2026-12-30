@@ -67,6 +67,7 @@ def require_user(store) -> dict:
         st.title("JobScout")
         st.write("New job listings that match what you're looking for.")
         st.button("Log in with Google", type="primary", on_click=st.login)
+        st.caption("[Privacy policy](/privacy)")
         st.stop()
     user = find_user(store, profile)
     if user is None:
