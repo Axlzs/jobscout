@@ -1,5 +1,5 @@
 # The dashboard on Fly.io. First-time setup is in the README.
-app = "CHANGE-ME"               # must be unique on Fly.io; becomes https://<app>.fly.dev
+app = "jobscout-lv"               # must be unique on Fly.io; becomes https://<app>.fly.dev
 primary_region = "fra"          # Frankfurt, next to the Supabase database (eu-central-1)
 
 [http_service]
