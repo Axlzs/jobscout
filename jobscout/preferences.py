@@ -5,6 +5,7 @@ import streamlit as st
 from .filtering import check_filter
 from .notify import chat_for
 from .scoring import preview, rescore
+from .storage_pg import OWNER_ID
 
 
 DEFAULT_POINTS = 3.0
@@ -71,7 +72,8 @@ def preferences_form(store, cfg: dict, user: dict, settings: dict | None, max_pe
             max(1.0, current["title_multiplier"]), 0.5, key=f"prefs_mult_{version}")
         limit = st.number_input("Most Telegram messages per day", 0, 1000, max_per_day,
                                 key=f"prefs_limit_{version}")
-        if chat_for(user) is None:
+        # the owner's chat id may only be known to the GitHub jobs, not to this app
+        if chat_for(user) is None and uid != OWNER_ID:
             st.caption("Telegram isn't connected to your account yet.")
 
     show, save = st.columns([1, 5])

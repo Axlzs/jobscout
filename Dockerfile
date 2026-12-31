@@ -12,4 +12,4 @@ ENV PYTHONUNBUFFERED=1
 EXPOSE 8080
 CMD ["streamlit", "run", "app.py", "--server.port=8080", "--server.address=0.0.0.0", \
      "--server.headless=true", "--server.fileWatcherType=none", "--browser.gatherUsageStats=false", \
-     "--client.toolbarMode=viewer"]
+     "--client.toolbarMode=viewer", "--client.showErrorDetails=none"]
