@@ -16,7 +16,7 @@ PAGE = """<!doctype html>
 </head>
 <body>
 <h1>JobScout privacy policy</h1>
-<p>Last updated: 31 December 2026</p>
+<p>Last updated: 1 January 2027</p>
 <p>JobScout is a small, invite-only app, run by one person as a hobby. It collects public job
 listings and shows each user the ones that match what they are looking for.</p>
 
@@ -29,7 +29,8 @@ else in your Google account.</p>
 <h2>What it stores</h2>
 <ul>
   <li>your email address, and a name for you entered by the person who invited you</li>
-  <li>your preferences: words to look for and avoid, and notification settings</li>
+  <li>your preferences: words to look for and avoid, lowest pay, and notification
+      settings</li>
   <li>how well job listings match your preferences, and what you did with them, such as saved or
       applied, with any notes</li>
   <li>if you use Telegram notifications: your Telegram chat id and which jobs were sent to you</li>

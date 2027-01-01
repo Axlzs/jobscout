@@ -3,6 +3,7 @@ import pandas as pd
 import streamlit as st
 
 from .filtering import check_filter
+from .models import format_pay
 from .notify import chat_for
 from .scoring import preview, rescore
 from .storage_pg import OWNER_ID
@@ -48,7 +49,8 @@ def preferences_form(store, cfg: dict, user: dict, settings: dict | None, max_pe
         st.success(message)
 
     current = check_filter(settings) if settings else {
-        "terms": {}, "exclude_in_title": [], "title_multiplier": 3.0, "min_score": 4.0}
+        "terms": {}, "exclude_in_title": [], "title_multiplier": 3.0, "min_score": 4.0,
+        "min_salary": None}
 
     left, right = st.columns(2)
     with left:
@@ -64,6 +66,11 @@ def preferences_form(store, cfg: dict, user: dict, settings: dict | None, max_pe
         excluded = st.text_area(
             "Skip a job if its title contains one of these (one per line)",
             "\n".join(current["exclude_in_title"]), height=200, key=f"prefs_exclude_{version}")
+        min_salary = st.number_input(
+            "Lowest monthly pay in €, before tax (0 = any)", 0, 100_000,
+            current["min_salary"] or 0, 100, key=f"prefs_salary_{version}",
+            help="Hides a job if even the most it offers is below this. Jobs that don't say "
+                 "what they pay are still shown.")
         min_score = st.number_input(
             "Points a job needs to be shown", 0.5, 1000.0, max(0.5, current["min_score"]), 0.5,
             key=f"prefs_min_{version}", help="Raise it if you see too many jobs.")
@@ -88,7 +95,8 @@ def preferences_form(store, cfg: dict, user: dict, settings: dict | None, max_pe
         new = check_filter({
             "terms": parse_terms(words),
             "exclude_in_title": [w.strip().lower() for w in excluded.splitlines() if w.strip()],
-            "title_multiplier": multiplier, "min_score": min_score})
+            "title_multiplier": multiplier, "min_score": min_score,
+            "min_salary": min_salary or None})
     except ValueError as e:
         st.error(f"Not saved: {e}." if want_save else f"{e}.")
         return
@@ -106,8 +114,9 @@ def preferences_form(store, cfg: dict, user: dict, settings: dict | None, max_pe
     st.write(f"**{len(matches)}** of {len(jobs)} open listings would match. Not saved yet.")
     st.dataframe(
         pd.DataFrame([{"score": j.score, "title": j.title, "company": j.company,
+                       "pay": format_pay(j.salary_from, j.salary_to),
                        "matched": ", ".join(j.matched), "url": j.url} for j in matches[:50]],
-                     columns=["score", "title", "company", "matched", "url"]),
+                     columns=["score", "title", "company", "pay", "matched", "url"]),
         hide_index=True, width="stretch",
         column_config={"url": st.column_config.LinkColumn("Listing", display_text="open")})
     if len(matches) > 50:

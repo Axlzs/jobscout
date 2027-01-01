@@ -1,4 +1,6 @@
-from jobscout.filtering import KeywordFilter
+import pytest
+
+from jobscout.filtering import KeywordFilter, check_filter
 from jobscout.models import Job
 
 
@@ -64,3 +66,28 @@ def test_min_score_is_inclusive():
     f = KeywordFilter(terms={"docker": 2}, min_score=2)
     assert f.keep(f.score(job("x", "docker")))
     assert not f.keep(f.score(job("x", "nothing relevant")))
+
+
+@pytest.mark.parametrize("pay_from, pay_to, kept", [
+    (2000, 3000, True),       # the top of the range counts
+    (1500, 2499, False),
+    (None, 2500, True),
+    (2600, None, True),
+    (1200, None, False),
+    (None, None, True),       # says nothing
+    (12, None, True),         # can't be monthly pay
+])
+def test_minimum_pay(pay_from, pay_to, kept):
+    f = KeywordFilter(terms={"docker": 2}, min_score=2, min_salary=2500)
+    job = Job(source="x", source_id="1", title="Docker", url="u",
+              salary_from=pay_from, salary_to=pay_to)
+    assert f.keep(f.score(job)) is kept
+    assert KeywordFilter(terms={"docker": 2}, min_score=2).keep(job)
+
+
+def test_minimum_pay_is_checked():
+    assert check_filter({"terms": {"a": 1}})["min_salary"] is None
+    assert check_filter({"terms": {"a": 1}, "min_salary": 2000})["min_salary"] == 2000
+    for bad in (0, -5, "2000", True):
+        with pytest.raises(ValueError, match="min_salary"):
+            check_filter({"terms": {"a": 1}, "min_salary": bad})

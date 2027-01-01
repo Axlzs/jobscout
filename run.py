@@ -43,12 +43,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from jobscout.filtering import check_filter
+from jobscout.models import format_pay
 from jobscout.notify import chat_for, notify_all
 from jobscout.net import PoliteSession
 from jobscout.scoring import make_filter, rescore, rescore_all, user_settings
 from jobscout.sources import REGISTRY
 from jobscout.storage import ts
-from jobscout.storage_pg import OWNER_ID, PgStore, SchemaMismatch, migrate
+from jobscout.storage_pg import OWNER_ID, SCHEMA_VERSION, PgStore, SchemaMismatch, migrate
 
 log = logging.getLogger("jobscout")
 STATUSES = ["seen", "saved", "applied", "interview", "offer", "rejected", "hidden"]
@@ -76,7 +77,9 @@ def run_migration(url: str, yes: bool) -> int:
         print("nothing changed")
         return 1
     r = migrate(url)
-    if r["migrated"]:
+    if r["migrated"] and r["from"] > 1:
+        print(f"migrated from version {r['from']} to {SCHEMA_VERSION}")
+    elif r["migrated"]:
         print(f"migrated: {r['scores']} scores and {r['tracking']} job statuses now belong to "
               f"user {OWNER_ID}")
     else:
@@ -203,17 +206,6 @@ def show_users(store, cfg) -> None:
               f"telegram: {'yes' if chat_for(u) else 'no ':<3}  "
               f"filter: {terms:<9}  "
               f"max {limit}/day  {len(store.inbox(u['id']))} relevant")
-
-
-def format_pay(lo, hi) -> str:
-    """3000-4500 / from 3000 / up to 4500 / "" (no salary given)."""
-    if lo and hi:
-        return f"{lo:.0f}-{hi:.0f}"
-    if lo:
-        return f"from {lo:.0f}"
-    if hi:
-        return f"up to {hi:.0f}"
-    return ""
 
 
 def show(rows, csv_path: str | None = None) -> None:

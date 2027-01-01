@@ -48,6 +48,7 @@ max_per_day = 20         # yours; best-scoring jobs go first, the rest wait for 
 # Your own filter. Other users have theirs in the database (run.py user-add).
 [filter]
 min_score = 4            # tune after a couple of runs
+# min_salary = 2000      # EUR per month before tax; hides jobs whose top pay is lower
 title_multiplier = 3     # a term in the title counts 3x
 # Drop immediately if the TITLE contains any of these
 exclude_in_title = ["support", "atbalsta", "helpdesk", "content", "satura",

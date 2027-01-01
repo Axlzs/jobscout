@@ -38,3 +38,14 @@ class Job:
         for k in ("published", "expires"):
             d[k] = d[k].isoformat() if d[k] else ""
         return d
+
+
+def format_pay(lo, hi) -> str:
+    """3000-4500 / from 3000 / up to 4500 / "" (no salary given)."""
+    if lo and hi:
+        return f"{lo:.0f}-{hi:.0f}"
+    if lo:
+        return f"from {lo:.0f}"
+    if hi:
+        return f"up to {hi:.0f}"
+    return ""
