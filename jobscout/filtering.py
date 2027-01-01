@@ -2,7 +2,7 @@
 
 score = sum(weight for each term found)   # title hits count x title_multiplier
 A listing is dropped if its *title* contains an exclude term, or if the score
-is below min_score.
+is below min_score, or it pays less than min_salary.
 """
 from __future__ import annotations
 
@@ -10,6 +10,10 @@ import re
 from dataclasses import dataclass, field
 
 from .models import Job
+
+
+# A lower monthly pay than this is a typo, or hourly pay entered as monthly
+MIN_REAL_PAY = 100
 
 
 def _pattern(term: str) -> re.Pattern:
@@ -23,6 +27,7 @@ class KeywordFilter:
     exclude_in_title: list[str] = field(default_factory=list)
     title_multiplier: float = 3.0
     min_score: float = 4.0
+    min_salary: float | None = None               # EUR / month, gross
 
     def __post_init__(self):
         self._terms = [(t, w, _pattern(t)) for t, w in self.terms.items()]
@@ -45,18 +50,26 @@ class KeywordFilter:
         return job
 
     def keep(self, job: Job) -> bool:
-        return job.score >= self.min_score
+        return job.score >= self.min_score and self.pays_enough(job)
+
+    def pays_enough(self, job: Job) -> bool:
+        """Compares the most the job offers. Unknown pay isn't held against it."""
+        most = max(job.salary_from or 0, job.salary_to or 0)
+        if self.min_salary is None or most < MIN_REAL_PAY:
+            return True
+        return most >= self.min_salary
 
 
 def check_filter(f: dict) -> dict:
     """Validate a filter written by a person and fill in the defaults.
     Raises ValueError with a message that can be shown to them."""
-    def number(name, v, minimum):
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not minimum <= v <= 1000:
-            raise ValueError(f"{name} must be a number from {minimum} to 1000, not {v!r}")
+    def number(name, v, minimum, maximum=1000):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not minimum <= v <= maximum:
+            raise ValueError(f"{name} must be a number from {minimum} to {maximum}, not {v!r}")
         return float(v)
 
-    unknown = set(f) - {"terms", "exclude_in_title", "title_multiplier", "min_score"}
+    unknown = set(f) - {"terms", "exclude_in_title", "title_multiplier", "min_score",
+                        "min_salary"}
     if unknown:
         raise ValueError(f"unknown filter settings: {', '.join(sorted(unknown))}")
     terms, exclude = f.get("terms"), f.get("exclude_in_title", [])
@@ -71,8 +84,11 @@ def check_filter(f: dict) -> dict:
             raise ValueError(f"{t[:20]!r}... is longer than 100 characters")
     if len(terms) + len(exclude) > 300:              # scoring time grows with every term
         raise ValueError("a filter can have at most 300 terms")
+    min_salary = f.get("min_salary")
     return {"terms": {t.strip(): number(f"weight of {t!r}", w, 0) for t, w in terms.items()},
             "exclude_in_title": [t.strip() for t in exclude],
             "title_multiplier": number("title_multiplier", f.get("title_multiplier", 3), 0),
             # at 0 or below, every job would count as relevant
-            "min_score": number("min_score", f.get("min_score", 4), 0.1)}
+            "min_score": number("min_score", f.get("min_score", 4), 0.1),
+            "min_salary": None if min_salary is None
+                          else round(number("min_salary", min_salary, 1, 100_000))}

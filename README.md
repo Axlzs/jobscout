@@ -126,8 +126,8 @@ pg_dump -Fc "$DATABASE_URL" -f db_backup/jobscout-$(date +%F).dump   # back up f
 python run.py migrate
 ```
 
-Deploy the new code right after migrating; the old code can't save scores or
-statuses in an upgraded database.
+Deploy the new code right after migrating (merge to `main`, then `fly deploy`): the old
+code refuses to start on an upgraded database.
 
 
 ## The dashboard
@@ -221,5 +221,7 @@ A `failed` row, or `fetched = 0` several days in a row, means a site changed.
 
 After a run, look at what got through and what didn't:
 - An irrelevant job got in → add a word from its title to `exclude_in_title`.
+- Jobs pay too little → set `min_salary` (EUR per month before tax). It is compared with
+  the most a job offers, and jobs that don't say what they pay are kept.
 - A good job was missed → lower `min_score` or add a term it uses.
 - Matched terms are printed under each result, so you can see *why* it scored.

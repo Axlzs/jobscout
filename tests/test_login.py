@@ -139,6 +139,26 @@ def test_preferences_are_saved_for_the_current_user_only(open_as, store, friend)
     assert at.text_area(key="prefs_exclude_1").value == "devops"
 
 
+def test_minimum_pay_hides_jobs_only_for_that_user(open_as, store, friend):
+    friends_jobs, job_id = store.inbox(friend), store.inbox(OWNER_ID)[0]["id"]
+    store.db.execute("UPDATE jobs SET salary_from = 1000, salary_to = 1500 WHERE id = %s", (job_id,))
+    store.commit()
+    at = open_as(OWNER)
+    assert at.number_input(key="prefs_salary_0").value == 0
+    at.number_input(key="prefs_salary_0").set_value(2000)
+    button(at, "Save").click().run()
+    assert not at.exception and at.number_input(key="prefs_salary_1").value == 2000
+    assert job_id not in [r["id"] for r in store.inbox(OWNER_ID)]
+    assert len(store.inbox(OWNER_ID)) >= 1
+    assert store.inbox(friend) == friends_jobs
+
+    store.commit()
+    at.number_input(key="prefs_salary_1").set_value(0)             # and back to any pay
+    button(at, "Save").click().run()
+    assert job_id in [r["id"] for r in store.inbox(OWNER_ID)]
+    assert store.preferences(OWNER_ID)["min_salary"] is None
+
+
 def test_new_user_starts_with_the_preferences(open_as, store):
     uid = store.add_user("New", "new@example.com")
     at = open_as("new@example.com")

@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 from .models import Job
 from .storage import _content_hash, fingerprint
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 OWNER_ID = 1          # the first user; owns everything from before there were users
 SCHEMA = (Path(__file__).parent / "schema_pg.sql").read_text(encoding="utf-8")
 
@@ -88,14 +88,26 @@ def db_version(db) -> int:
     return 1 if r["has_jobs"] else 0
 
 
+# What to run on a database of each version to bring it to the next one. Version 1
+# isn't here: migrate() rebuilds it straight from SCHEMA.
+STEPS = {
+    2: "ALTER TABLE preferences ADD COLUMN min_salary integer CHECK (min_salary > 0)",
+}
+
+
 def migrate(dsn: str) -> dict:
-    """Bring a version 1 database up to date, giving its scores and statuses to
+    """Bring an older database up to date. Scores and statuses from version 1 go to
     the owner. One transaction: it either all happens or nothing does."""
     with psycopg.connect(dsn, row_factory=dict_row) as db:     # commits, or rolls back on error
         db.execute("SELECT pg_advisory_xact_lock(hashtext('jobscout-schema'))")
         version = db_version(db)
-        if version != 1:
+        if version == 0 or version >= SCHEMA_VERSION:
             return {"from": version, "migrated": False}
+        if version > 1:
+            for v in range(version, SCHEMA_VERSION):
+                db.execute(STEPS[v])
+            db.execute("UPDATE schema_version SET version = %s", (SCHEMA_VERSION,))
+            return {"from": version, "migrated": True}
         db.execute("LOCK TABLE jobs, job_scores, job_tracking IN ACCESS EXCLUSIVE MODE")
         db.execute("""
             CREATE TEMP TABLE old_scores   ON COMMIT DROP AS TABLE job_scores;
@@ -180,18 +192,19 @@ class PgStore:
     def preferences(self, user_id: int) -> dict | None:
         """The user's filter and daily limit, or None if they never saved any."""
         return self.db.execute(
-            "SELECT terms, exclude_in_title, title_multiplier, min_score, max_per_day "
-            "FROM preferences WHERE user_id = %(user_id)s", {"user_id": user_id}).fetchone()
+            "SELECT terms, exclude_in_title, title_multiplier, min_score, min_salary, "
+            "max_per_day FROM preferences WHERE user_id = %(user_id)s", {"user_id": user_id}).fetchone()
 
     def save_preferences(self, user_id: int, filt: dict, max_per_day: int | None = None):
         """`filt` as returned by filtering.check_filter()."""
         self.db.execute(
             "INSERT INTO preferences (user_id, terms, exclude_in_title, title_multiplier, "
-            "min_score, max_per_day) VALUES (%(user_id)s, %(terms)s, %(exclude_in_title)s, "
-            "%(title_multiplier)s, %(min_score)s, COALESCE(%(max)s, 20)) "
+            "min_score, min_salary, max_per_day) VALUES (%(user_id)s, %(terms)s, %(exclude_in_title)s, "
+            "%(title_multiplier)s, %(min_score)s, %(min_salary)s, COALESCE(%(max)s, 20)) "
             "ON CONFLICT (user_id) DO UPDATE SET terms = EXCLUDED.terms, "
             "exclude_in_title = EXCLUDED.exclude_in_title, "
             "title_multiplier = EXCLUDED.title_multiplier, min_score = EXCLUDED.min_score, "
+            "min_salary = EXCLUDED.min_salary, "
             "max_per_day = COALESCE(%(max)s, preferences.max_per_day), updated_at = now()",
             {**filt, "terms": Jsonb(filt["terms"]), "user_id": user_id, "max": max_per_day})
         self.db.commit()
@@ -299,7 +312,8 @@ class PgStore:
     def unscored(self, user_id: int, filter_hash: str):
         """Jobs never scored for this user, or scored with an older version of their filter."""
         rows = self.db.execute(
-            "SELECT j.id, j.source, j.source_id, j.title, j.url, j.company, j.description, j.tags "
+            "SELECT j.id, j.source, j.source_id, j.title, j.url, j.company, j.description, j.tags, "
+            "j.salary_from, j.salary_to "
             "FROM jobs j "
             "LEFT JOIN job_scores s ON s.job_id = j.id AND s.user_id = %(user_id)s "
             "WHERE s.job_id IS NULL OR s.filter_hash <> %(fh)s",
@@ -310,7 +324,8 @@ class PgStore:
     def open_jobs(self) -> list[Job]:
         """Every open listing, for trying out a filter. Nothing in it is per user."""
         return [self._job(r) for r in self.db.execute(
-            "SELECT source, source_id, title, url, company, description, tags FROM jobs "
+            "SELECT source, source_id, title, url, company, description, tags, "
+            "salary_from, salary_to FROM jobs "
             "WHERE (expires_at IS NULL OR expires_at >= now()) "
             "AND last_seen_at >= now() - interval '7 days'").fetchall()]
 
@@ -318,7 +333,8 @@ class PgStore:
     def _job(r: dict) -> Job:
         return Job(source=r["source"], source_id=r["source_id"], title=r["title"], url=r["url"],
                    company=r["company"] or "", description=r["description"] or "",
-                   tags=list(r["tags"] or []))
+                   tags=list(r["tags"] or []),
+                   salary_from=r["salary_from"], salary_to=r["salary_to"])
 
     # ---------------------------------------------------------- reading
     def inbox(self, user_id: int, only_new_since: str | None = None,

@@ -1,5 +1,5 @@
-"""Upgrading a version 1 (single user) database. schema_v1.sql is a frozen copy
-of the schema as it was then."""
+"""Upgrading older databases. schema_v1.sql (single user) and schema_v2.sql are
+frozen copies of the schema as it was then."""
 import psycopg
 import pytest
 from psycopg.rows import dict_row
@@ -8,9 +8,10 @@ import jobscout.storage_pg as storage_pg
 import run as cli
 from conftest import ROOT
 from fakes import RELEVANT, cfg, load_all
-from jobscout.storage_pg import OWNER_ID, PgStore, SchemaMismatch, migrate
+from jobscout.storage_pg import OWNER_ID, SCHEMA_VERSION, PgStore, SchemaMismatch, migrate
 
 V1 = (ROOT / "tests" / "schema_v1.sql").read_text(encoding="utf-8")
+V2 = (ROOT / "tests" / "schema_v2.sql").read_text(encoding="utf-8")
 
 
 @pytest.fixture
@@ -56,7 +57,7 @@ def test_nothing_is_lost_and_it_all_belongs_to_the_owner(v1):
 
 def test_running_it_twice_is_harmless(v1):
     migrate(v1)
-    assert migrate(v1) == {"from": 2, "migrated": False}
+    assert migrate(v1) == {"from": SCHEMA_VERSION, "migrated": False}
     assert len(dump(v1, *TRACKING)) == 2
 
 
@@ -77,7 +78,48 @@ def test_failure_halfway_changes_nothing(v1, monkeypatch):
     assert len(dump(v1, "v_applications", "id")) == 1
 
 
-def test_migrated_and_new_databases_are_identical(v1):
+@pytest.fixture
+def v2(dsn):
+    """A version 2 database in use: two users, saved preferences, a status."""
+    with psycopg.connect(dsn) as c:
+        c.execute(V2)
+        c.execute("INSERT INTO users (name, email) VALUES ('Anna', 'anna@example.com')")
+        c.execute("INSERT INTO preferences (user_id, terms, min_score, max_per_day) "
+                  "VALUES (2, '{\"python\": 2}', 1, 7)")
+        c.execute("INSERT INTO jobs (source, source_id, url, title, content_hash, fingerprint, "
+                  "salary_to) VALUES ('cv.lv', '1', 'u', 'Python dev', 'h', 'f', 1500)")
+        c.execute("INSERT INTO job_scores VALUES (2, 1, 6, '{python}', true, 'old')")
+        c.execute("INSERT INTO job_tracking (user_id, job_id, status, notes) "
+                  "VALUES (2, 1, 'saved', 'nice')")
+    return dsn
+
+
+def test_version_2_keeps_everything(v2):
+    tables = [("users", "*"), ("job_scores", "*"), ("job_tracking", "*"), ("jobs", "*"),
+              ("preferences", "user_id, terms, exclude_in_title, title_multiplier, min_score, "
+                              "max_per_day, updated_at")]
+    before = [dump(v2, *t) for t in tables]
+    with pytest.raises(SchemaMismatch, match="run.py migrate"):
+        PgStore(v2)
+    assert migrate(v2) == {"from": 2, "migrated": True}
+    assert migrate(v2) == {"from": SCHEMA_VERSION, "migrated": False}
+    assert [dump(v2, *t) for t in tables] == before
+    store = PgStore(v2)
+    assert store.preferences(2)["min_salary"] is None
+    assert cli.rescore(store, cfg(), 2) == 1 and len(store.inbox(2)) == 1    # nothing is hidden
+    store.close()
+
+
+def test_version_2_failure_changes_nothing(v2, monkeypatch):
+    monkeypatch.setitem(storage_pg.STEPS, 2, storage_pg.STEPS[2] + "; SELECT 1/0")
+    with pytest.raises(psycopg.errors.DivisionByZero):
+        migrate(v2)
+    assert dump(v2, "schema_version", "version") == [(2,)]
+
+
+@pytest.mark.parametrize("old", ["v1", "v2"])
+def test_migrated_and_new_databases_are_identical(old, request):
+    v1 = request.getfixturevalue(old)
     def structure():
         with psycopg.connect(v1) as c:
             return (c.execute("SELECT table_name, column_name, data_type, is_nullable, column_default "
